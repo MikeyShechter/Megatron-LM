@@ -17,7 +17,7 @@ parameters:
   save_pre_decay: [true]
 
   task-eval-tasks: ['dclm-core-22']
-  task-eval-data-dir: ['/e/project1/laionize/shechter1/core_megatron_datasets']
+  task-eval-data-dir: ['/e/data1/mmlaion/shechter1/core_megatron_datasets']
   skip_task_eval: [true]
   eval_split_router_with_weighter: [true]
 

@@ -25,8 +25,8 @@ export CONF=$1
 # when switching.
 STORAGE=${STORAGE:-reformo}
 
-REPO_DIR=/e/project1/laionize/shechter1/repos/Megatron-LM
-SIF=/e/project1/laionize/shechter1/containers/megatron-lm-dev.sif
+REPO_DIR=/e/data1/mmlaion/shechter1/repos/Megatron-LM
+SIF=/e/data1/mmlaion/shechter1/containers/megatron-lm-dev.sif
 RUN_STORAGE=/e/project1/${STORAGE}/shechter1
 
 if [[ "${CONF}" != /* ]]; then
@@ -39,7 +39,7 @@ fi
 export CONF
 
 CONF_DIR=$(dirname "${CONF}")
-APPTAINER_BINDS="${REPO_DIR}:/workspace,/e/data1/datasets:/datasets,${CONF_DIR}:${CONF_DIR},${RUN_STORAGE}:${RUN_STORAGE},/e/project1/laionize/shechter1:/e/project1/laionize/shechter1,/dev/shm:/dev/shm"
+APPTAINER_BINDS="${REPO_DIR}:/workspace,/e/data1/datasets:/datasets,${CONF_DIR}:${CONF_DIR},${RUN_STORAGE}:${RUN_STORAGE},/e/data1/mmlaion/shechter1:/e/data1/mmlaion/shechter1,/dev/shm:/dev/shm"
 
 # W&B — offline so compute nodes don't need outbound network
 export WANDB_MODE=offline
