@@ -17,6 +17,7 @@ Keep each entry short.
   too. Read a file again before working on it.
 - The user decides, for example what goes in the main text and what goes in
   the appendix. Sometimes they ask for Claude's opinion.
+- Never ask the user to verify math. Verify it yourself.
 
 ## Target and scope
 
@@ -59,8 +60,8 @@ Current stage: 1 (since 2026-11-18).
 1. Never change anything the user did not explicitly ask for.
 2. When the user asks for suggestions, do not edit the text at all. Answer only
    in the chat.
-3. When the user asks for an edit, use the iron skill first. For now this
-   applies to every edit request. The user may relax it if it becomes too much.
+3. The iron skill is the user's to run. They type `/iron` when they want it
+   (decided 2026-11-19). Claude cannot load it and does not imitate it.
 4. Every change goes through the user before it is made, even a typo fix. The
    user wants to know exactly what changed. Git shows it too, but it is easier
    for them when the change passes through them explicitly.
@@ -81,6 +82,14 @@ Current stage: 1 (since 2026-11-18).
 - The `\claude` macro is defined in `macros.tex`, right after `\mikey` and
   `\daniel` (added 2026-11-18, dark orange).
 
+## Checking a build
+
+- Never build inside the paper repo. Copy the sources to the scratchpad and run
+  `latexmk -pdf` there. TeX Live is on the PATH.
+- The figures cannot be viewed in this environment. There is no PDF or SVG
+  rasterizer, and installing one was blocked (2026-11-19). Check the logic some
+  other way, and tell the user that the figure was not looked at.
+
 ## Skills
 
 `skills/iron/` and `skills/pace/` were added on 2026-11-18. They are unchanged
@@ -93,9 +102,7 @@ copies from https://github.com/tomshlomo/skills.
   `/pace`.
 
 Both files set `disable-model-invocation: true`. Only the user can load them,
-with `/iron` and `/pace`. The Skill tool refuses to load iron for Claude. Its
-error also says not to replicate the workflow by other means (seen on
-2026-11-18). So rule 3 of Edits cannot be followed as written yet. The user was
-asked on 2026-11-18 whether to remove the flag from the local copy of iron.
-Until they answer, follow rules 4 and 5 of Edits: state every change and get
-the user's approval before making it.
+with `/iron` and `/pace`. The Skill tool refuses to load them for Claude. Its
+error also says not to replicate the workflow by other means. The user chose to
+keep the files as they are (2026-11-19). Rules 4 and 5 of Edits hold either
+way: state every change and get the user's approval before making it.
