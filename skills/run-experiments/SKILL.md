@@ -73,12 +73,16 @@ numbers don't follow the file order, so identify runs by their label.
 
 ## 2. Before submitting
 
-- **New code paths have never run** (new flags, new LB types). Run the relevant unit tests in the container (testing
-  skill; needs a GPU node), and submit a short smoke sweep first.
+- **No smoke sweep or unit-test round before a sweep unless the user asks for one** (user, 2026-12-03: new code goes
+  straight into the full runs). If a smoke is asked for:
   - Add `exit_interval: [300]` to the config. That keeps the full LR schedule and stops after the evals at 150 and 300,
     followed by the usual final validation and test eval. `configs/2048_experts_fd_smoke.yaml` is an example.
   - Smoke runs end without a `done` marker; monitor-runs shows them as `exited`.
   - Afterwards, sync or delete the smoke set. An unsynced set older than the newest synced one blocks sync-runs.
+- **A new seed (or `data_seed`) needs new data index caches** (about 50 GB in `megatron_data_cache`, built by rank 0 of
+  the first job in about 10-15 min). Megatron writes them with plain `numpy.save` and no lock, so two jobs with the
+  same new seed must not start within that window: give the other jobs of that seed
+  `--dependency=after:<first job>+25` (set after submitting with `scontrol update JobId=<id> Dependency=...`).
 - **The job uses the code as it is when the job starts, not when it was submitted.** `run_megatron.sh` mounts the repo
   at `/workspace`. Editing code, or switching branches, while jobs are queued changes what they run.
 - **Cost:** each run uses 4 nodes × 4 GPUs (account laionize since 2026-11-01, when reformo's budget ran out; partition booster) for ~6 h in every2 (5.6–6.1 h). The
@@ -91,8 +95,8 @@ numbers don't follow the file order, so identify runs by their label.
 Run from the repo root, because relative paths such as `configs/dclm_baseline_gpt_neox_paths.txt` resolve there:
 
 ```bash
-cd /e/project1/laionize/shechter1/repos/Megatron-LM
-P=/e/project1/laionize/shechter1/miniforge3/envs/megatron-submit/bin/python
+cd /e/data1/mmlaion/shechter1/repos/Megatron-LM
+P=/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
 $P submit_multiple.py configs/<file>.yaml -s run_megatron.sh -d -y   # preview: "Ready to run N configurations: a x b ..."
 $P submit_multiple.py configs/<file>.yaml -s run_megatron.sh -o -y   # submit for real
 ```
@@ -178,6 +182,15 @@ twice. A run killed by the 8 h limit resumes the same way. Only rerun when the u
     Never use aux there: it adds an uncentered λ/T push on every logit (user, 2026-10-14).
   - Worked example: `AGENT_plans/paper_experiment_plan.md` Part 8b and
     `configs/2048_experts_split_router_activation*.yaml`.
+- `moe_router_shared_lb_topk` (speed only, added 2026-11-19, off by default): the plain router's dispatch top-k and
+  score pass also serve the LB loss and the router metrics, which otherwise take their own pass and their own top-k
+  on the normalized scores.
+  - Leave it off in experiments. Off, a run is bit-identical to the same config from before 2026-11-19. On, the run
+    drifts from its off twin the way another seed would (the two paths differ on exact score ties and in the rounding
+    of the router gradient), so on and off runs must not be mixed in one comparison.
+  - Measured gain on 16 GPUs: none at E=768, about 1% of the iteration at E=2048.
+  - It has no effect with a selection bias (DeepSeek, QB, QC + QB), the split router, router replay, groups, a
+    padding mask or token dropping.
 
 The experiment plan for the LB paper and its decision rules are in `AGENT_plans/paper_experiment_plan.md`. Metric
 definitions are in `skills/runsdb/references/metrics.md`.

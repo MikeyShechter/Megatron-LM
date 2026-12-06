@@ -119,6 +119,102 @@ class TrainingConfig:
     routing_dump_interval: int = 0
     """See routing_dump_dir. 0 saves step 1 only."""
 
+    qb_force_start_iter: int | None = None
+    """Quantile balancing only (megatron/training/qb_force.py): before every training step from
+    this one (1-indexed) to qb_force_end_iter, refit each router's qb_beta with the current weights:
+    a forward pass in train mode over qb_force_batches calibration batches, then
+    qb_force_bias_iterations QB dual steps on their pooled scores, starting from the current bias.
+    The calibration batches come from a separate stream (qb_force_data_seed), and the RNG state is
+    restored afterwards, so the training and validation data and the dropout masks are unchanged."""
+
+    qb_force_end_iter: int | None = None
+    """Last training step (inclusive) of qb_force_start_iter."""
+
+    qb_force_batches: int = 32
+    """Calibration batches per forcing; each has global_batch_size sequences."""
+
+    qb_force_bias_iterations: int = 20
+    """QB dual steps per forcing."""
+
+    qb_force_eval: bool = False
+    """Also refit before each evaluation at an iteration in [qb_force_start_iter, qb_force_end_iter],
+    in eval mode, on the calibration batches at qb_force_eval_data_offset (once per iteration)."""
+
+    qb_force_data_seed: int = 2000
+    """Shuffle seed of the calibration stream: the train split built with this seed (the training
+    data uses data_seed, or seed)."""
+
+    qb_force_data_offset: int = 0
+    """Sample of the calibration stream where the training-step refits start reading; each refit
+    reads the next qb_force_batches batches."""
+
+    qb_force_eval_data_offset: int = 2048000
+    """Sample of the calibration stream that every eval-mode refit (qb_force_eval and the sweep)
+    reads its batches from."""
+
+    qb_force_num_workers: int = 8
+    """Data loader workers of the calibration stream."""
+
+    qb_force_sweep_batches: str | None = None
+    """Eval-only calibration sweep (with --skip-train): comma-separated batch counts, e.g. "1,4,16".
+    For each count B and each step count in qb_force_sweep_iterations, refit qb_beta from the
+    starting bias (zero at init, the checkpoint's after --load) on the first B calibration batches
+    at qb_force_eval_data_offset, measure their MaxVio with the new bias, and evaluate eval_iters
+    validation batches from qb_force_sweep_val_offset. Writes qb_force_sweep_out (JSON) and skips
+    the regular validation and test."""
+
+    qb_force_sweep_iterations: str | None = None
+    """Comma-separated QB step counts of the sweep, e.g. "1,3,10"."""
+
+    qb_force_sweep_out: str | None = None
+    """JSON file the sweep writes."""
+
+    qb_force_sweep_train_mode: bool = False
+    """Run the sweep's calibration passes in train mode (dropout as configured) instead of eval mode."""
+
+    qb_force_sweep_val_offset: int = 0
+    """First validation sample of the sweep's evaluation (the regular validation of a training run
+    at iteration t starts at (t // eval_interval) * eval_iters * eval_global_batch_size)."""
+
+    qb_force_sweep_per_layer: bool = False
+    """IQB sweep instead of the plain one: the calibration scores are kept one MoE layer at a time
+    (a forward pass per layer, so 64-128 batches fit), the QB steps run once up to the largest count
+    in qb_force_sweep_iterations with a snapshot at each count, and every evaluation also records
+    each token's selected softmax mass and loss change (qb_force.run_iqb_sweep)."""
+
+    qb_force_sweep_beta_from_expert_bias: bool = False
+    """IQB sweep of a checkpoint trained with an expert bias, evaluated as a quantile-balancing model
+    with moe_router_enable_expert_bias: start from qb_beta = -expert_bias, i.e. the run's own routing
+    (on the probabilities with moe_router_quantile_balancing_on_scores for a post-softmax bias)."""
+
+    qb_force_sweep_train_max_batches: int = 32
+    """IQB sweep: measure the calibration batches' MaxVio with a second forward pass only up to this
+    many batches (the stored scores' MaxVio is reported for every count)."""
+
+    qb_force_sweep_noise: bool = False
+    """IQB sweep: also fit each batch count up to half the largest on a disjoint second set of
+    calibration batches (at the largest step count) and report the RMS difference of the biases."""
+
+    qb_force_sweep_shifted_quantile: bool = False
+    """IQB sweep: take each QB step's quantile on margins - current bias, per expert, and add the bias
+    back. The same quantile in exact arithmetic, but the exact estimator rounds to bf16, which is fine
+    near 0 and 0.016 apart at 2-4 logits; tells a rounding limit from tokens the bias cannot split."""
+
+    qb_force_sweep_stop_tol: float = 0.0
+    """IQB sweep: stop a layer's QB steps once the RMS bias change has stayed below this for 10 steps
+    (later snapshots take the last bias); 0 runs every step."""
+
+    qb_force_sweep_sequential: bool = False
+    """IQB sweep, layer by layer: for every calibration batch count x QB step count, each MoE layer's
+    scores are recorded with all earlier layers already at their new bias (its input no longer
+    changes), then fit. Without it, every layer is fit on scores from one pass at the starting bias,
+    so later layers fit inputs that the earlier layers' re-routing has changed. One forward pass per
+    layer per setting (qb_force.run_iqb_sweep)."""
+
+    qb_beta_dump_dir: str | None = None
+    """Save every quantile-balancing router's qb_beta after each training step, to
+    <dir>/beta_iter<iteration>.pt (rank 0)."""
+
 
 @dataclass(kw_only=True)
 class ValidationConfig:
@@ -199,7 +295,7 @@ class ValidationConfig:
     skip_task_eval: bool = False
     """Skip prepared downstream task-loss datasets while retaining regular validation."""
 
-    task_eval_data_dir: str | None = "/e/project1/laionize/shechter1/core_megatron_datasets"
+    task_eval_data_dir: str | None = "/e/data1/mmlaion/shechter1/core_megatron_datasets"
     """Directory containing prepared task-loss validation .pt files."""
 
 
@@ -441,6 +537,10 @@ class CheckpointConfig:
 
     save_only_latest: bool = False
     """If set, remove the previous checkpoint after saving a new one."""
+
+    save_keep_iter: int | None = None
+    """Also save a checkpoint at this iteration and keep it: save_only_latest and
+    save_retain_interval never delete it."""
 
     save_pre_decay: bool = field(
         default=True,

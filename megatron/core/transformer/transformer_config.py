@@ -1009,6 +1009,16 @@ class TransformerConfig(ModelParallelConfig):
     its fair share of the load-balancing batch, so every expert's window carries a total weight
     of q. Combines with quantile_correction_unnormalized and quantile_correction_extended_window."""
 
+    moe_router_shared_lb_topk: bool = False
+    """Let the plain router's dispatch top-k and score-function pass also serve the
+    load-balancing loss and the router metrics, which otherwise take their own pass and their own
+    top-k of the normalized scores; quantile correction then also reads its delta_b margins at the
+    top-k indices and reuses them in the loss. Off by default: results are then bit-identical to
+    runs from before 2026-11-19. On, the two paths differ only on exact score ties and in the
+    rounding of the router gradient, which is enough for a run to drift from its off twin.
+    Measured gain: none at E=768 and about 1% at E=2048 on 16 GPUs. Ignored (off) with a selection
+    bias, split weighter, router replay, groups, a padding mask or token dropping."""
+
     quantile_correction_exact_margin: bool = False
     """Measure quantile-correction margins against the expert each pair would swap with: the
     runner-up for selected pairs and the token's weakest selected expert for unselected pairs
@@ -1017,6 +1027,18 @@ class TransformerConfig(ModelParallelConfig):
     flip. Against the runner-up, every token's runner-up sits at margin exactly 0, and an
     underloaded expert short by fewer tokens than it is runner-up for gets delta_b = 0 and no
     window."""
+
+    quantile_correction_microbatch_pool: bool = False
+    """With several micro-batches per step (gradient accumulation), give quantile correction a
+    running pool over the step's micro-batches, as `global_aux_loss` does for the aux loss.
+    Micro-batch i takes delta_b (the exact quantile) and the expert loads from micro-batches 1 to i
+    of the step, over the load-balancing group, and the pool is emptied after every step. So the
+    last micro-batch gets the delta_b and the loads of the whole global batch. The windows, their
+    mass normalization and the gradient stay on the current micro-batch. Earlier micro-batches
+    are kept as each expert's top margins on each rank, which is enough for the exact quantile of
+    the whole step. Only with `moe_quantile_estimator` "exact", `moe_quantile_bias_iterations` 1
+    and without `quantile_correction_mean_local`; otherwise quantile correction stays per
+    micro-batch. With one micro-batch per step it changes nothing."""
 
     quantile_correction_post_margin: bool = False
     """Run quantile correction fully post: take its margins, the shift delta_b and the windows on

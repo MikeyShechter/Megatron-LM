@@ -336,6 +336,8 @@ def reset_model_temporary_tensors(config: TransformerConfig, model: List[torch.n
                 module.qb_beta_count.zero_()
             if getattr(module, 'qb_margin_buffer', None):
                 module.qb_margin_buffer.clear()
+            if getattr(module, 'qc_microbatch_pool', None) is not None:
+                module.reset_quantile_correction_microbatch_pool()
             if getattr(module, 'qc_routing_buffer', None):
                 module.qc_routing_buffer.clear()
 

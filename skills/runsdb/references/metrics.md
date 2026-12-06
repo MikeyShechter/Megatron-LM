@@ -50,6 +50,15 @@ all-reduced over ranks (SUM; MAX for `*_worst`). "Mean over layers" means over M
 - `train/router_balance/max_vio_dispatch_mean|worst`: MaxVio of each individual router call (one rank-local
   micro-batch × one layer); mean / max over calls. Measures local, per-batch balance, unlike `vio/*`.
 - `train/router_balance/max_vio_sequence_mean|worst`: MaxVio of each sequence's own expert loads; mean / max.
+- MinVio and worst-layer versions of the two above (added 2026-12-03; also logged as `val/` and `test/`; R:2288-2314,
+  U:4850-4873):
+  - `train/router_balance/min_vio_dispatch_mean`, `.../min_vio_sequence_mean`: 1 − E·min_e f_e of each router call
+    (one rank-local micro-batch × one layer) or of each sequence, mean over calls or sequences. 1 = some expert got
+    nothing. Per sequence it is pinned at 1 when a sequence gives each expert only a few assignments (E=768/K=3: 4
+    per expert, E=2048/K=2: 1 per expert), so it only means something at E=64.
+  - `train/router_balance/{max,min}_vio_{dispatch,sequence}_worst_layer`: the mean over the calls (or sequences) of
+    each layer, then the max over layers. Not the same as `max_vio_*_worst`, which is the single worst call or
+    sequence over all layers.
 - `train/lm_ste/extras_better_frac` (added 2026-10-03): split router with `--moe-router-lm-loss-extra-experts` m > 0
   only. The fraction of tokens whose LM STE pushes their m extra experts (the top-m unselected experts by router
   score) up on net: the summed STE gradient on the extras' router scores is negative. "Better" follows
@@ -119,6 +128,9 @@ all-reduced over ranks (SUM; MAX for `*_worst`). "Mean over layers" means over M
     layers.
   - `train/vio/Top10PctShare`: share of assignments that go to the busiest ⌈0.1·E⌉ experts (205 for E=2048); mean
     over layers. ≈ 0.10 when balanced (paper Fig. 4c).
+  - `train/vio/MaxVio/Layer N` and `train/vio/MinVio/Layer N` (added 2026-12-03): the same per-step values for each
+    MoE layer, N = 0-based global layer index as in `vio/MaxVio/Layer N` (paper Fig. 10: per-layer training mean and
+    last-1k mean). U:5030-5037.
   - The paper's other summaries (worst MaxVio over steps, mean over the last 1k steps, cumulative excess of MaxVio
     above 1) come from `train/vio/MaxVioBatch` in `raw()`, which has every step.
 
@@ -192,7 +204,7 @@ all-reduced over ranks (SUM; MAX for `*_worst`). "Mean over layers" means over M
   mean over layers. 0 = the least-loaded expert gets its fair share; 1 = some expert gets nothing.
   `vio/MinVioGlobalWorstLayer`: max over layers.
 - `vio/MaxVio/Layer N`: per layer, N = 0-based global layer index. Dense layers are absent (with moe_layer_freq=2,
-  only every other layer appears).
+  only every other layer appears). `vio/MinVio/Layer N` (added 2026-12-03, U:5076-5092): the same for MinVio.
 - Low-load tail (added 2026-10-02), from the same pooled eval loads. Each expert's load is taken relative to its fair
   share (f_e·E, 1 = balanced); the per-layer values are averaged over layers:
   - `vio/ZeroLoadFracGlobal`: fraction of experts with no assignment in the whole eval pass (unused experts).
@@ -475,6 +487,30 @@ keys above log 0. Margins of exactly 0 are left out, because they belong to the 
   - `moe_lb_deadband_rescale` (added 2026-11-01): the push of every expert outside the deadband is multiplied by
     Σ_e |n_e − q| / Σ_{e outside} |n_e − q|, so the total push equals the one without the deadband. Without it, the
     silenced experts' push is simply removed.
+
+## qb_force/* and qb_force_eval/* (forced QB calibration; added 2026-11-22; megatron/training/qb_force.py)
+Logged only in QB runs with `--qb-force-start-iter`. A forced refit sets every router's `qb_beta` with the current
+weights: a forward pass over `qb_force_batches` calibration batches (512 sequences each, from the train split shuffled
+with `qb_force_data_seed`, a stream separate from the training data), then `qb_force_bias_iterations` QB dual steps on
+the pooled scores from the current bias, centered. The calibration passes draw their dropout masks from an RNG
+seeded per refit, and the RNG states are restored afterwards, so the training and validation data and the dropout
+masks are those of the same run without forcing.
+- `qb_force/*`: one refit before every training step in [`qb_force_start_iter`, `qb_force_end_iter`], in train mode
+  (dropout on), logged at that step. Each refit reads the next batches of the calibration stream.
+- `qb_force_eval/*`: with `--qb-force-eval`, one refit in eval mode before the evaluation at an iteration in that
+  range (the in-loop eval and the final validation and test at the last step share it), always on the same batches
+  (stream position `qb_force_eval_data_offset`).
+- `<prefix>/train_MaxVioGlobal`: MaxVioGlobal of the calibration batches (loads pooled over all of them) under the new
+  bias, measured by a second forward pass with the same dropout masks: the balance of the batches the bias was fitted
+  on. `<prefix>/train_MaxVioGlobalWorstLayer`: the max over layers.
+- `<prefix>/start_MaxVioGlobal`: the same batches under the bias before the refit (the forward pass that collected
+  the scores).
+- `<prefix>/fit_MaxVioGlobal`: the kept scores re-routed with the new bias, without a forward pass. It ignores that a
+  new bias in one layer changes the next layers' inputs, so it is below `train_MaxVioGlobal`.
+- `<prefix>/seconds`: wall time of the refit (data loading included). Training-step refits count in that step's
+  `iteration-time`.
+- The held-out counterparts: `train/vio/MaxVioBatch` of the forced step (the training batch routed with the new bias)
+  and the `vio/*` of the evaluation after a `qb_force_eval` refit.
 
 ## Downstream tasks (validation sets added after "regular"; run at every eval; `--skip-task-eval` turns them off)
 - `--task-eval-tasks dclm-core-22` means 20 lm-eval-harness tasks:

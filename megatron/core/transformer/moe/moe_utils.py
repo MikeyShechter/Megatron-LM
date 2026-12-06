@@ -21,6 +21,7 @@ from megatron.core.tensor_parallel import (
 from megatron.core.tensor_parallel.mappings import reduce_from_tensor_model_parallel_region
 from megatron.core.transformer.cuda_graphs import is_graph_capturing
 from megatron.core.transformer.enums import CudaGraphScope
+from megatron.core.transformer.moe import qc_kernels
 from megatron.core.transformer.moe.router_replay import RouterReplay
 from megatron.core.transformer.transformer_config import TransformerConfig
 from megatron.core.utils import internal_api, is_te_min_version
@@ -106,11 +107,13 @@ _MOE_ROUTER_METRIC_SPECS = {
     "dispatch_count": "scalar",
     "dispatch_max_vio_sum": "scalar",
     "dispatch_max_vio_max": "scalar",
+    "dispatch_min_vio_sum": "scalar",
     "accepted_dispatch_max_vio_sum": "scalar",
     "accepted_dispatch_max_vio_max": "scalar",
     "sequence_count": "scalar",
     "sequence_max_vio_sum": "scalar",
     "sequence_max_vio_max": "scalar",
+    "sequence_min_vio_sum": "scalar",
     "sequence_assignment_drop_fraction_sum": "scalar",
     "sequence_assignment_drop_fraction_max": "scalar",
     "sequences_with_any_drop_count": "scalar",
@@ -196,6 +199,30 @@ _PRE_ACTIVATION_METRIC_LOG_NAMES = {
     "learnable_token_bias": "router_bias/token",
     "learnable_both_bias": "router_bias/both",
 }
+
+
+_SCALAR_CONSTANTS: dict = {}
+
+
+def scalar_constant(value: float, device: torch.device, dtype: torch.dtype = torch.float32) -> torch.Tensor:
+    """A cached 0-dim tensor holding `value`. Do not modify it in place.
+
+    `tensor.new_tensor(python_number)` copies host memory to the GPU, which waits for all queued
+    GPU work; this fills the value on the device, once per (value, device, dtype).
+    """
+    key = (float(value), device, dtype)
+    constant = _SCALAR_CONSTANTS.get(key)
+    if constant is None:
+        constant = torch.full((), float(value), device=device, dtype=dtype)
+        _SCALAR_CONSTANTS[key] = constant
+    return constant
+
+
+def _float32_scalar(value, device: torch.device) -> torch.Tensor:
+    """`torch.as_tensor(value, device=device, dtype=torch.float32)`, cached for Python numbers."""
+    if isinstance(value, (int, float)):
+        return scalar_constant(value, device, torch.float32)
+    return torch.as_tensor(value, device=device, dtype=torch.float32)
 
 
 def set_moe_router_regular_validation_diagnostics_enabled(enabled: bool) -> None:
@@ -648,8 +675,8 @@ def get_load_balance_ste_params(config: object) -> tuple[str, float, float]:
 def _direct_load_balance_from_load(
     load_frac: torch.Tensor, num_experts: int, load_balancing_type: str
 ) -> torch.Tensor:
-    expected_frac = load_frac.new_tensor(1.0 / num_experts)
-    num_experts_tensor = load_frac.new_tensor(float(num_experts))
+    expected_frac = scalar_constant(1.0 / num_experts, load_frac.device, load_frac.dtype)
+    num_experts_tensor = scalar_constant(float(num_experts), load_frac.device, load_frac.dtype)
 
     if load_balancing_type == "fsq":
         return num_experts_tensor * torch.square(load_frac).sum(dim=-1)
@@ -682,7 +709,7 @@ def _direct_load_balance_gate(
     load_balance_gate_threshold: float,
 ) -> torch.Tensor:
     if load_balance_gate_metric == "none":
-        return hard_load_frac.new_tensor(1.0)
+        return scalar_constant(1.0, hard_load_frac.device, hard_load_frac.dtype)
 
     expected_frac = hard_load_frac.new_tensor(1.0 / num_experts)
     if load_balance_gate_metric == "maxvio":
@@ -704,22 +731,31 @@ def _load_balance_exact_margin_and_competitor(
     topk_indices: Optional[torch.Tensor] = None,
     topk_plus_one_indices: Optional[torch.Tensor] = None,
     detach_threshold: bool = False,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Return leave-one-out Top-K margins and the competing expert indices."""
+    return_competitor: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
+    """Return leave-one-out Top-K margins and the competing expert indices.
+
+    With `return_competitor` False the [tokens, experts] competitor indices are not built (None is
+    returned in their place); the margins are the same.
+    """
     routing_map = routing_map.bool()
     valid_tokens = routing_map.any(dim=-1)
     logits = logits.float()
 
+    topk_boundary_indices = None
     if topk_indices is not None:
         selected_logits = torch.gather(logits, dim=-1, index=topk_indices)
         topk_offset = selected_logits.argmin(dim=-1, keepdim=True)
         topk_threshold = torch.gather(selected_logits, dim=-1, index=topk_offset)
-        topk_boundary_indices = torch.gather(topk_indices, dim=-1, index=topk_offset)
-    else:
+        if return_competitor:
+            topk_boundary_indices = torch.gather(topk_indices, dim=-1, index=topk_offset)
+    elif return_competitor:
         selected_logits = logits.masked_fill(~routing_map, float('inf'))
         topk_result = selected_logits.min(dim=-1, keepdim=True)
         topk_threshold = topk_result.values
         topk_boundary_indices = topk_result.indices
+    else:
+        topk_threshold = logits.masked_fill(~routing_map, float('inf')).amin(dim=-1, keepdim=True)
     topk_threshold = torch.where(
         valid_tokens.unsqueeze(-1), topk_threshold, torch.zeros_like(topk_threshold)
     )
@@ -729,18 +765,24 @@ def _load_balance_exact_margin_and_competitor(
         topk_plus_one_threshold = torch.gather(
             logits, dim=-1, index=topk_plus_one_boundary_indices
         )
-    else:
+    elif return_competitor:
         unselected_logits = logits.masked_fill(routing_map, float('-inf'))
         topk_plus_one_result = unselected_logits.max(dim=-1, keepdim=True)
         topk_plus_one_threshold = topk_plus_one_result.values
         topk_plus_one_boundary_indices = topk_plus_one_result.indices
+    else:
+        topk_plus_one_threshold = logits.masked_fill(routing_map, float('-inf')).amax(
+            dim=-1, keepdim=True
+        )
 
     threshold = torch.where(routing_map, topk_plus_one_threshold, topk_threshold)
-    competitor_indices = torch.where(
-        routing_map,
-        topk_plus_one_boundary_indices.expand_as(routing_map),
-        topk_boundary_indices.expand_as(routing_map),
-    )
+    competitor_indices = None
+    if return_competitor:
+        competitor_indices = torch.where(
+            routing_map,
+            topk_plus_one_boundary_indices.expand_as(routing_map),
+            topk_boundary_indices.expand_as(routing_map),
+        )
     if detach_threshold:
         threshold = threshold.detach()
     return logits - threshold, valid_tokens, competitor_indices
@@ -761,6 +803,7 @@ def _load_balance_margin(
             topk_indices=topk_indices,
             topk_plus_one_indices=topk_plus_one_indices,
             detach_threshold=detach_threshold,
+            return_competitor=False,
         )
         return margin, valid_tokens
 
@@ -1067,6 +1110,63 @@ def _per_expert_histogram(
     return counts.view(num_experts, num_bins)
 
 
+# Entries per chunk of the exact radix select (int32 bin ids; one chunk up to 32,768 x 2048).
+_BF16_HISTOGRAM_CHUNK_ENTRIES = 1 << 26
+
+
+def _bf16_bytes(values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Low and high byte (uint8 views, shape of `values`) of each value rounded to bfloat16."""
+    bits = values.to(torch.bfloat16).contiguous()
+    raw = bits.view(torch.uint8).view(*bits.shape, 2)
+    return raw[..., 0], raw[..., 1]
+
+
+def _bf16_key_high_to_raw(device: torch.device) -> torch.Tensor:
+    """[256] int64: the raw high byte of the bfloat16 bit pattern for each order-key high byte.
+
+    `_bf16_order_key` maps bits u to 0xFFFF - u if the sign bit is set, else u + 0x8000: key high
+    bytes 0..127 are the negative values (raw high byte 255 - key, and the low byte reversed too),
+    128..255 the non-negative ones (raw high byte key - 128).
+    """
+    key = torch.arange(256, device=device, dtype=torch.int64)
+    return torch.where(key < 128, 255 - key, key - 128)
+
+
+def _bf16_high_byte_counts(values: torch.Tensor) -> torch.Tensor:
+    """[experts, 256] int64 counts of the order key's high byte, for [rows, experts] float32 values.
+
+    The same counts as `_per_expert_histogram(values, 256, key >> 8)`: the bfloat16 rounding is
+    done once and its raw high byte is counted, then the bins are put in key order.
+    """
+    num_rows, num_experts = values.shape
+    counts = torch.zeros(num_experts * 256, dtype=torch.int64, device=values.device)
+    offsets = torch.arange(num_experts, device=values.device, dtype=torch.int32) * 256
+    rows_per_chunk = max(1, _BF16_HISTOGRAM_CHUNK_ENTRIES // max(num_experts, 1))
+    for start in range(0, num_rows, rows_per_chunk):
+        _, high = _bf16_bytes(values[start : start + rows_per_chunk])
+        flat = high.to(torch.int32) + offsets
+        counts += torch.bincount(flat.reshape(-1), minlength=num_experts * 256)
+    return counts.view(num_experts, 256).index_select(1, _bf16_key_high_to_raw(values.device))
+
+
+def _bf16_low_byte_counts(values: torch.Tensor, key_high_byte: torch.Tensor) -> torch.Tensor:
+    """[experts, 256] int64 counts of the order key's low byte among the values whose key high
+    byte is `key_high_byte` ([experts]). The same counts as `_per_expert_histogram` with
+    key & 0xFF and that filter."""
+    num_rows, num_experts = values.shape
+    raw_high = _bf16_key_high_to_raw(values.device)[key_high_byte].to(torch.uint8)
+    counts = torch.zeros(num_experts * 256, dtype=torch.int64, device=values.device)
+    rows_per_chunk = max(1, _BF16_HISTOGRAM_CHUNK_ENTRIES // max(num_experts, 1))
+    for start in range(0, num_rows, rows_per_chunk):
+        low, high = _bf16_bytes(values[start : start + rows_per_chunk])
+        rows, experts = (high == raw_high).nonzero(as_tuple=True)
+        flat = experts * 256 + low[rows, experts]
+        counts += torch.bincount(flat, minlength=num_experts * 256)
+    counts = counts.view(num_experts, 256)
+    # Negative values (key high byte < 128) have the key's low byte reversed.
+    return torch.where((key_high_byte < 128).unsqueeze(1), counts.flip(1), counts)
+
+
 def _select_bin(counts: torch.Tensor, kth: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """For each expert, the bin holding its kth-smallest value (1-based) and the rank inside it."""
     cumulative = counts.cumsum(dim=1)
@@ -1086,10 +1186,15 @@ def _global_expert_kth_smallest(
     method: str,
     num_bins: int = 1000,
     value_range: Optional[tuple] = None,
-) -> torch.Tensor:
+    extra_sum: Optional[torch.Tensor] = None,
+):
     """Each expert's kth-smallest value over the valid tokens of every rank in `group`.
 
     Only per-expert histograms are all-reduced; no values are gathered.
+
+    `extra_sum`: an integer tensor to sum over `group` as well, e.g. this rank's tokens per expert;
+    the function then returns (values, summed tensor). With method "exact" it rides on the first
+    histogram all-reduce instead of costing a collective of its own.
 
     Args:
         values: [tokens, experts] local values (e.g. routing margins).
@@ -1128,22 +1233,43 @@ def _global_expert_kth_smallest(
             kth = kth.to(torch.int64).reshape(-1).expand(num_experts).contiguous()
             return torch.minimum(kth.clamp(min=1), num_tokens)
 
+        def all_reduce_counts(counts, extra=None):
+            # The bin counts (and `extra`) travel as int32, half the bytes of int64; none of them
+            # reaches 2^31, so the sums are the same. Returns the counts in their own dtype and
+            # the summed `extra` in its own.
+            if not distributed:
+                return counts, extra
+            wire = counts.to(torch.int32).reshape(-1)
+            if extra is not None:
+                wire = torch.cat([wire, extra.to(torch.int32).reshape(-1)])
+            torch.distributed.all_reduce(wire, group=group)
+            summed = wire[: counts.numel()].view_as(counts).to(counts.dtype)
+            if extra is not None:
+                extra = wire[counts.numel() :].view_as(extra).to(extra.dtype)
+            return summed, extra
+
         if method == "exact":
-            high_counts = _per_expert_histogram(
-                values, 256, lambda chunk: (_bf16_order_key(chunk) >> 8).to(torch.int64)
-            )
-            all_reduce(high_counts)
-            kth = target_rank(high_counts)
-            high_byte, kth_in_bin = _select_bin(high_counts, kth)
-            low_counts = _per_expert_histogram(
-                values,
-                256,
-                lambda chunk: (_bf16_order_key(chunk) & 0xFF).to(torch.int64),
-                keep_fn=lambda chunk: (_bf16_order_key(chunk) >> 8) == high_byte.unsqueeze(0),
-            )
-            all_reduce(low_counts)
-            low_byte, _ = _select_bin(low_counts, kth_in_bin)
-            return _bf16_from_order_key(high_byte * 256 + low_byte)
+            # With the kernels: raw-order byte counts, and the two bin selections in one launch
+            # each. The values are the same as on the PyTorch path below.
+            raw_counts = qc_kernels.bf16_byte_counts(values, dtype=torch.int32)
+            if raw_counts is not None:
+                raw_counts, extra_sum = all_reduce_counts(raw_counts, extra_sum)
+                selected = qc_kernels.select_high_byte(raw_counts, target_rank(raw_counts))
+                raw_high_byte, kth_in_bin = selected
+                raw_low_counts, _ = all_reduce_counts(
+                    qc_kernels.bf16_byte_counts(values, raw_high_byte, dtype=torch.int32)
+                )
+                result = qc_kernels.select_low_value(raw_low_counts, raw_high_byte, kth_in_bin)
+            else:
+                high_counts, extra_sum = all_reduce_counts(
+                    _bf16_high_byte_counts(values), extra_sum
+                )
+                kth = target_rank(high_counts)
+                high_byte, kth_in_bin = _select_bin(high_counts, kth)
+                low_counts, _ = all_reduce_counts(_bf16_low_byte_counts(values, high_byte))
+                low_byte, _ = _select_bin(low_counts, kth_in_bin)
+                result = _bf16_from_order_key(high_byte * 256 + low_byte)
+            return result if extra_sum is None else (result, extra_sum)
 
         if method == "histogram":
             if value_range is None:
@@ -1174,7 +1300,12 @@ def _global_expert_kth_smallest(
             bin_index, kth_in_bin = _select_bin(counts, kth)
             bin_count = counts.gather(1, bin_index.unsqueeze(1)).squeeze(1)
             fraction = (kth_in_bin.double() / bin_count.clamp(min=1).double()).clamp(0.0, 1.0)
-            return (low.double() + (bin_index.double() + fraction) * bin_width.double()).float()
+            result = (low.double() + (bin_index.double() + fraction) * bin_width.double()).float()
+            if extra_sum is None:
+                return result
+            extra_sum = extra_sum.clone()
+            all_reduce(extra_sum)
+            return result, extra_sum
 
         raise ValueError(f"Unsupported quantile estimator: {method}")
 
@@ -1188,12 +1319,16 @@ def _quantile_correction_delta_bias(
     mean_local: bool = False,
     estimator: str = "legacy",
     num_bins: int = 1000,
-) -> torch.Tensor:
+    extra_sum: Optional[torch.Tensor] = None,
+):
     """Return the stopped-gradient QB correction for each expert.
 
     With `estimator` "histogram" or "exact" the target boundary is the global quantile of the
     load-balancing group (`_global_expert_kth_smallest`); "legacy" gathers every margin, or
     averages per-rank quantiles with `mean_local`.
+
+    `extra_sum` (not with "legacy") is summed over the group too, with "exact" on the quantile's
+    first all-reduce; the function then returns (correction, summed tensor).
     """
     if estimator != "legacy":
         target_boundary = _global_expert_kth_smallest(
@@ -1203,7 +1338,10 @@ def _quantile_correction_delta_bias(
             reduce_group,
             estimator,
             num_bins=num_bins,
+            extra_sum=extra_sum,
         )
+        if extra_sum is not None:
+            return -target_boundary[0], target_boundary[1]
         return -target_boundary
     with torch.no_grad():
         if mean_local:
@@ -1225,6 +1363,99 @@ def _quantile_correction_delta_bias(
                 delta_bias, op=torch.distributed.ReduceOp.AVG, group=reduce_group
             )
         return delta_bias
+
+
+class QuantileCorrectionMicrobatchPool:
+    """One router's quantile-correction pool over the micro-batches of the current step
+    (`quantile_correction_microbatch_pool`). The router empties it after every step."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        # Per earlier micro-batch: this rank's top margins of each expert, [rows, experts] bf16.
+        self.top_margins = []
+        # Valid tokens and tokens per expert of the earlier micro-batches, over the group.
+        self.tokens = 0
+        self.tokens_per_expert = None
+        self.microbatches = 0
+
+
+def quantile_correction_pooled_delta_bias(
+    margin: torch.Tensor,
+    valid_tokens: Optional[torch.Tensor],
+    topk: int,
+    num_experts: int,
+    reduce_group: Optional[torch.distributed.ProcessGroup],
+    pool: QuantileCorrectionMicrobatchPool,
+    num_microbatches: int,
+    local_tokens_per_expert: Optional[torch.Tensor] = None,
+    all_tokens_valid: bool = False,
+):
+    """Quantile correction's delta_b over this micro-batch and the earlier ones of the step.
+
+    The same exact quantile as `_quantile_correction_delta_bias` with estimator "exact", taken
+    over the valid tokens of every micro-batch in `pool` and of this one, on every rank of
+    `reduce_group`: delta_b_e = -(the (T+1)-th largest margin of expert e), T = N * topk //
+    num_experts for the pooled token count N. It is found as the (T+1)-th smallest negated
+    margin, so an earlier micro-batch only needs each expert's top T_step + 1 margins on each
+    rank (T_step: T of the whole step). The pool keeps those in bfloat16, the precision the
+    estimator selects in, so the result equals delta_b of one micro-batch holding the whole pool.
+
+    `local_tokens_per_expert` (this rank's tokens per expert of the loss's routing map) is summed
+    over the group on the quantile's first all-reduce and added to the pool.
+
+    Returns (delta_b [experts] float32, the pool's mean tokens per expert per micro-batch
+    [experts] float32, or None without `local_tokens_per_expert`), and adds this micro-batch to
+    `pool`.
+    """
+    with torch.no_grad():
+        values = margin.detach().float()
+        rows_per_rank = values.size(0)
+        group_size = reduce_group.size() if reduce_group is not None else 1
+        if all_tokens_valid or valid_tokens is None:
+            tokens = rows_per_rank * group_size
+        else:
+            values = values[valid_tokens.detach().bool().reshape(-1)]
+            count = torch.tensor([values.size(0)], device=values.device, dtype=torch.int64)
+            if group_size > 1:
+                torch.distributed.all_reduce(count, group=reduce_group)
+            tokens = int(count.item())
+        pooled_tokens = pool.tokens + tokens
+        kth = torch.tensor(
+            pooled_tokens * topk // num_experts + 1, device=values.device, dtype=torch.int64
+        )
+        pooled = torch.cat([m.float() for m in pool.top_margins] + [values], dim=0)
+        result = _global_expert_kth_smallest(
+            -pooled,
+            None,
+            lambda _num_rows: kth,
+            reduce_group,
+            "exact",
+            extra_sum=local_tokens_per_expert,
+        )
+        delta_bias, tokens_per_expert = (
+            result if local_tokens_per_expert is not None else (result, None)
+        )
+
+        pool.microbatches += 1
+        pool.tokens = pooled_tokens
+        mean_tokens_per_expert = None
+        if tokens_per_expert is not None:
+            tokens_per_expert = tokens_per_expert.to(torch.int64)
+            pool.tokens_per_expert = (
+                tokens_per_expert
+                if pool.tokens_per_expert is None
+                else pool.tokens_per_expert + tokens_per_expert
+            )
+            mean_tokens_per_expert = pool.tokens_per_expert.float() / pool.microbatches
+        if pool.microbatches < num_microbatches:
+            # A later micro-batch of the step pools this one: keep each expert's top margins,
+            # enough for T of the whole step (micro-batches have the same number of rows).
+            step_target = rows_per_rank * group_size * num_microbatches * topk // num_experts
+            keep = min(values.size(0), step_target + 1)
+            pool.top_margins.append(values.topk(keep, dim=0).values.to(torch.bfloat16))
+        return delta_bias, mean_tokens_per_expert
 
 
 def _quantile_correction_refined_delta_bias(
@@ -1505,6 +1736,77 @@ class _QuantileCorrectionLoadSTE(torch.autograd.Function):
         return grad, None, None, None, None, None, None, None, None
 
 
+class _QuantileCorrectionWindowSTE(torch.autograd.Function):
+    """`_QuantileCorrectionLoadSTE` with the window already built: the forward is the hard routed
+    load, the backward puts each expert's height on the window's pairs, at `carrier` (the margins,
+    or the post-activation target). The gradient is the same; the window is not rebuilt in the
+    backward and the margins are not kept for it.
+    """
+
+    @staticmethod
+    def forward(
+        ctx,
+        carrier: torch.Tensor,
+        window: torch.Tensor,
+        forward_load: torch.Tensor,
+        expert_height: torch.Tensor,
+    ) -> torch.Tensor:
+        ctx.save_for_backward(window, expert_height)
+        ctx.grad_dtype = carrier.dtype
+        return forward_load
+
+    @staticmethod
+    def backward(ctx, grad_output: torch.Tensor) -> tuple[Optional[torch.Tensor], None, None, None]:
+        window, expert_height = ctx.saved_tensors
+        grad = None
+        if ctx.grad_dtype == torch.float32:
+            # The same two float32 products per pair, in one pass.
+            grad = qc_kernels.qc_window_grad(window, grad_output.float(), expert_height.float())
+        if grad is None:
+            ste_grad = window.to(dtype=torch.float32) * expert_height.float().unsqueeze(0)
+            grad = (grad_output.unsqueeze(0).float() * ste_grad).to(dtype=ctx.grad_dtype)
+        return grad, None, None, None
+
+
+def _quantile_correction_ste_window(
+    margin: torch.Tensor,
+    valid_tokens: Optional[torch.Tensor],
+    delta_bias: torch.Tensor,
+    extended_window: bool,
+    symmetric_window: bool,
+    window_radius: Optional[torch.Tensor],
+    return_size: bool = False,
+):
+    """The pairs that get STE gradient: each expert's window, without the experts whose delta_b
+    is 0 and without invalid tokens (`valid_tokens` None: every token is valid).
+
+    With `return_size` it returns (window, size): each expert's window size on this rank ([experts]
+    int64) if it came for free with the window, else None.
+    """
+    with torch.no_grad():
+        if (
+            valid_tokens is None
+            and not extended_window
+            and not symmetric_window
+            and window_radius is None
+        ):
+            fast = qc_kernels.qc_window(margin.detach().float(), delta_bias.detach().float())
+            if fast is not None:
+                return fast if return_size else fast[0]
+        delta_bias_row = delta_bias.detach().float().unsqueeze(0)
+        window = _quantile_correction_window(
+            margin.detach().float(),
+            delta_bias_row,
+            extended_window,
+            symmetric_window,
+            window_radius=None if window_radius is None else window_radius.detach().float().unsqueeze(0),
+        )
+        window = window & (delta_bias_row != 0.0)
+        if valid_tokens is not None:
+            window = window & valid_tokens.unsqueeze(-1).bool()
+        return (window, None) if return_size else window
+
+
 def _quantile_correction_extended_width(
     margin: torch.Tensor,
     valid_tokens: torch.Tensor,
@@ -1556,8 +1858,14 @@ def _quantile_correction_expert_height(
     symmetric_window: bool = False,
     squared_loss: bool = False,
     window_radius: Optional[torch.Tensor] = None,
+    ste_window: Optional[torch.Tensor] = None,
+    ste_window_size: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Per-expert STE height inside each expert's quantile-correction window.
+
+    `ste_window` is `_quantile_correction_ste_window` for the same arguments, if the caller has
+    it; mass normalization then counts it instead of building the window again
+    (`ste_window_size`: its per-expert sizes on this rank, if the caller has those too).
 
     With `squared_loss` the height is T / q in every window (T = `mass_tokens`, q the fair share
     sum(forward_load) / num_experts), so each window pair's push is proportional to its expert's
@@ -1578,19 +1886,14 @@ def _quantile_correction_expert_height(
                 tokens / fair_share.clamp(min=1e-12)
             )
         if mass_normalized:
-            window = _quantile_correction_window(
-                margin.detach().float(),
-                delta_bias.detach().float().unsqueeze(0),
-                extended_window,
-                symmetric_window,
-                window_radius=None if window_radius is None else window_radius.unsqueeze(0),
-            )
-            window = (
-                window
-                & (delta_bias.detach().float().unsqueeze(0) != 0.0)
-                & valid_tokens.unsqueeze(-1).bool()
-            )
-            return _mass_normalization_scale(window.float().sum(dim=0), mass_tokens, reduce_group)
+            if ste_window is None:
+                ste_window = _quantile_correction_ste_window(
+                    margin, valid_tokens, delta_bias, extended_window, symmetric_window, window_radius
+                )
+            # Counts are whole numbers below 2^24, so the int64 sum equals the float32 sum of 0/1.
+            if ste_window_size is None:
+                ste_window_size = ste_window.sum(dim=0)
+            return _mass_normalization_scale(ste_window_size, mass_tokens, reduce_group)
         if extended_window:
             width = _quantile_correction_extended_width(
                 margin, valid_tokens, delta_bias, reduce_group
@@ -1686,8 +1989,17 @@ def _quantile_correction_load_surrogate(
     midpoint_coefficient: bool = False,
     squared_loss: bool = False,
     window_scale: float = 1.0,
+    all_tokens_valid: bool = False,
+    precomputed_margin: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
     """Build the hard-load surrogate and its per-expert QB correction.
+
+    `precomputed_margin`: (margin, valid_tokens) for the same margin input, routing map and top-k
+    indices, without gradient, if the caller has them (delta_b was computed from them). They are
+    used on the post-activation path, where the margins only select the windows.
+
+    `all_tokens_valid`: the caller knows every row of `routing_map` selects an expert (no padding),
+    so the valid-token mask is not applied to the window; the result is the same.
 
     `window_scale` != 1 (`quantile_correction_window_scale`, with mass normalization) replaces
     every expert's window by the round(window_scale * |W_e|) pairs nearest the middle of its flip
@@ -1705,14 +2017,17 @@ def _quantile_correction_load_surrogate(
     it is None.
     """
     margin_position = quantile_correction_margin_position(exact_margin)
-    margin, valid_tokens = _load_balance_margin(
-        post_scores if post_margin else logits,
-        routing_map,
-        margin_position,
-        topk_indices=topk_indices,
-        topk_plus_one_indices=topk_plus_one_indices,
-        detach_threshold=detach_threshold,
-    )
+    if precomputed_margin is not None and post_scores is not None:
+        margin, valid_tokens = precomputed_margin
+    else:
+        margin, valid_tokens = _load_balance_margin(
+            post_scores if post_margin else logits,
+            routing_map,
+            margin_position,
+            topk_indices=topk_indices,
+            topk_plus_one_indices=topk_plus_one_indices,
+            detach_threshold=detach_threshold,
+        )
     if delta_bias is None:
         delta_bias = _quantile_correction_delta_bias(
             margin,
@@ -1724,20 +2039,35 @@ def _quantile_correction_load_surrogate(
             estimator=estimator,
             num_bins=num_bins,
         )
-    grad_target = _load_balance_ste_post_target(
-        post_scores,
-        routing_map,
-        margin_position,
-        topk_indices,
-        topk_plus_one_indices,
-        detach_threshold,
-    )
+    if post_scores is not None and detach_threshold and not midpoint_coefficient:
+        # The target is the post-score margin against a detached threshold. Only its gradient is
+        # used, and that passes through to the post scores unchanged, so the margin is not built.
+        grad_target = post_scores.float()
+    else:
+        grad_target = _load_balance_ste_post_target(
+            post_scores,
+            routing_map,
+            margin_position,
+            topk_indices,
+            topk_plus_one_indices,
+            detach_threshold,
+        )
     forward_load = forward_load.to(device=margin.device, dtype=margin.dtype)
     window_radius = None
     if window_scale != 1.0:
         window_radius = _quantile_correction_window_radius(
             margin, valid_tokens, delta_bias, window_scale, reduce_group
         )
+    # The window is built once: mass normalization counts it and the STE's backward uses it.
+    ste_window, ste_window_size = _quantile_correction_ste_window(
+        margin,
+        None if all_tokens_valid else valid_tokens,
+        delta_bias,
+        extended_window,
+        symmetric_window,
+        window_radius,
+        return_size=True,
+    )
     expert_height = _quantile_correction_expert_height(
         margin,
         valid_tokens,
@@ -1753,47 +2083,26 @@ def _quantile_correction_load_surrogate(
         symmetric_window=symmetric_window,
         squared_loss=squared_loss,
         window_radius=window_radius,
+        ste_window=ste_window,
+        ste_window_size=ste_window_size,
     )
-    ste_tokens_per_expert = _QuantileCorrectionLoadSTE.apply(
-        margin if grad_target is None else margin.detach(),
-        valid_tokens,
+    ste_tokens_per_expert = _QuantileCorrectionWindowSTE.apply(
+        margin if grad_target is None else grad_target,
+        ste_window,
         forward_load,
-        delta_bias,
         expert_height,
-        extended_window,
-        symmetric_window,
-        grad_target,
-        window_radius,
     )
     if _RECORD_QC_WINDOW:
         global _LAST_QC_WINDOW_PAIRS
         with torch.no_grad():
-            delta_bias_float = delta_bias.detach().float().unsqueeze(0)
-            recorded = _quantile_correction_window(
-                margin.detach().float(),
-                delta_bias_float,
-                extended_window,
-                symmetric_window,
-                window_radius=None if window_radius is None else window_radius.unsqueeze(0),
-            )
-            recorded = recorded & (delta_bias_float != 0.0) & valid_tokens.unsqueeze(-1).bool()
             # (token, expert) pairs and distinct tokens in this rank's windows.
-            _LAST_QC_WINDOW_PAIRS = torch.stack([recorded.sum(), recorded.any(dim=1).sum()])
+            _LAST_QC_WINDOW_PAIRS = torch.stack([ste_window.sum(), ste_window.any(dim=1).sum()])
     midpoint_surrogate = None
     if midpoint_coefficient:
         with torch.no_grad():
-            delta_bias_float = delta_bias.detach().float().unsqueeze(0)
-            window = _quantile_correction_window(
-                margin.detach().float(),
-                delta_bias_float,
-                extended_window,
-                symmetric_window,
-                window_radius=None if window_radius is None else window_radius.unsqueeze(0),
-            )
-            window = window & (delta_bias_float != 0.0) & valid_tokens.unsqueeze(-1).bool()
             weight = (
                 (0.5 - routing_map.float())
-                * window.float()
+                * ste_window.float()
                 * expert_height.float().unsqueeze(0)
             )
         entry = margin if grad_target is None else grad_target
@@ -2327,8 +2636,16 @@ def direct_load_balancing_loss_func(
     load_balance_expert_weights: Optional[torch.Tensor] = None,
     load_balance_ste_full_attach_threshold: bool = False,
     quantile_correction_window_scale: float = 1.0,
+    all_tokens_valid: bool = False,
+    quantile_correction_margin: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
 ) -> torch.Tensor:
     """Calculate direct routed-load balance loss with optional STE.
+
+    `quantile_correction_margin`: the (margin, valid_tokens) quantile correction's delta_b was
+    computed from, when they are the margins this loss would build (same input, map and indices).
+
+    `all_tokens_valid`: every row of `routing_map` selects an expert (no padding); quantile
+    correction then skips its valid-token mask.
 
     STE options of `quantile_correction_ste`, `fixed_number_boundary_ste` and the `centered_fsq`
     family (rect, triangle, tanh, higher_order_rect, full):
@@ -2360,9 +2677,7 @@ def direct_load_balancing_loss_func(
     - `load_balance_ste_full_attach_threshold` (full STE only): the gradient enters at the exact
       leave-one-out margin u_e - m(u_{-e}), with the threshold attached, instead of at u_e.
     """
-    total_num_tokens_tensor = torch.as_tensor(
-        total_num_tokens, device=tokens_per_expert.device, dtype=torch.float32
-    )
+    total_num_tokens_tensor = _float32_scalar(total_num_tokens, tokens_per_expert.device)
     denom = torch.clamp(total_num_tokens_tensor * float(topk), min=1.0)
     hard_load_frac = tokens_per_expert.float() / denom
     load_frac = hard_load_frac
@@ -2487,6 +2802,8 @@ def direct_load_balancing_loss_func(
                     midpoint_coefficient=quantile_correction_midpoint_coefficient,
                     squared_loss=quantile_correction_squared_loss,
                     window_scale=quantile_correction_window_scale,
+                    all_tokens_valid=all_tokens_valid,
+                    precomputed_margin=quantile_correction_margin,
                 )
             )
             ste_load_frac = ste_tokens_per_expert.float() / denom
@@ -3456,12 +3773,23 @@ def topk_routing_with_score_function(
     return_topk_plus_one_indices: bool = False,
     random_tie_breaking: bool = False,
     expert_bias_post_softmax: bool = False,
+    return_dense_scores: bool = False,
+    fast_topk: bool = False,
 ) -> Union[
     Tuple[torch.Tensor, torch.Tensor],
     Tuple[torch.Tensor, torch.Tensor, torch.Tensor],
     Tuple[torch.Tensor, torch.Tensor, torch.Tensor, Optional[torch.Tensor]],
 ]:
     """Compute the routing probabilities and map for top-k selection with score function.
+
+    With `return_dense_scores` the score function's values over all experts are appended to the
+    returned tuple: the sigmoid / sqrtsoftplus scores before normalization, the softmax with
+    `use_pre_softmax`, None when the function is not evaluated over all experts (softmax over the
+    selected logits). The caller can then derive the normalized scores without a second pass.
+
+    With `fast_topk` the top-k comes from `qc_kernels.topk_indices` when that is available: the
+    same experts as torch.topk, except that equal scores are ordered by expert index (torch.topk
+    leaves their order unspecified).
 
     Args:
         logits (torch.Tensor): Logits tensor.
@@ -3583,7 +3911,11 @@ def topk_routing_with_score_function(
         else:
             # Sorting top-k turned off during inference
             sorted_topk = torch.is_grad_enabled() or can_return_topk_plus_one
-            _, top_indices = torch.topk(scores_for_topk, k=topk, dim=1, sorted=sorted_topk)
+            top_indices = None
+            if fast_topk:
+                top_indices = qc_kernels.topk_indices(scores_for_topk.detach(), topk)
+            if top_indices is None:
+                _, top_indices = torch.topk(scores_for_topk, k=topk, dim=1, sorted=sorted_topk)
         top_values = torch.gather(scores, dim=1, index=top_indices)
         return top_values, top_indices
 
@@ -3606,6 +3938,7 @@ def topk_routing_with_score_function(
     )
     topk_count = topk + 1 if can_return_topk_plus_one else topk
     topk_plus_one_indices = None
+    dense_scores = None
 
     def _trim_topk_plus_one(
         top_values: torch.Tensor, top_indices: torch.Tensor
@@ -3646,6 +3979,7 @@ def topk_routing_with_score_function(
                 probs = torch.softmax(selected_logits, dim=-1, dtype=torch.float32)
         elif use_pre_softmax:
             scores = torch.softmax(logits, dim=-1, dtype=torch.float32)
+            dense_scores = scores
             if precomputed_indices is not None:
                 top_indices = precomputed_indices
                 probs = torch.gather(scores, dim=1, index=top_indices)
@@ -3665,6 +3999,7 @@ def topk_routing_with_score_function(
             scores = torch.sigmoid(logits.float())
         else:
             scores = torch.nn.functional.softplus(logits.float()).sqrt()
+        dense_scores = scores
         if precomputed_indices is not None:
             top_indices = precomputed_indices
             scores = torch.gather(scores, dim=1, index=top_indices)
@@ -3688,6 +4023,7 @@ def topk_routing_with_score_function(
     probs = probs.type_as(logits)
 
     if dense_output:
+        assert not return_dense_scores, "return_dense_scores is not supported with dense_output."
         if return_topk_plus_one_indices:
             return probs, top_indices, topk_plus_one_indices
         return probs, top_indices
@@ -3698,21 +4034,49 @@ def topk_routing_with_score_function(
         rows = torch.arange(num_tokens, device=logits.device).unsqueeze(1)
         routing_probs.index_put_((rows, top_indices), probs, accumulate=False)
 
-        routing_map = torch.zeros_like(logits, dtype=logits.dtype)
-        routing_map.index_put_(
-            (rows, top_indices), torch.ones_like(probs, dtype=routing_map.dtype), accumulate=False
+        # The bool map is built directly (the same map as a float one cast to bool). Scattering a
+        # constant at a row's distinct top-k indices has one possible result, so the plain
+        # scatter is used instead of the sort-based deterministic index_put_.
+        routing_map = torch.zeros(logits.shape, dtype=torch.bool, device=logits.device).scatter_(
+            1, top_indices, True
         )
-        routing_map = routing_map.bool()
     else:
         # TODO Try using element-wise operations instead of scatter?
         routing_probs = torch.zeros_like(logits).scatter(1, top_indices, probs)
-        routing_map = torch.zeros_like(logits).int().scatter(1, top_indices, 1).bool()
+        routing_map = torch.zeros(logits.shape, dtype=torch.bool, device=logits.device).scatter_(
+            1, top_indices, True
+        )
 
     if return_top_indices:
         if return_topk_plus_one_indices:
-            return routing_probs, routing_map, top_indices, topk_plus_one_indices
-        return routing_probs, routing_map, top_indices
-    return routing_probs, routing_map
+            result = (routing_probs, routing_map, top_indices, topk_plus_one_indices)
+        else:
+            result = (routing_probs, routing_map, top_indices)
+    else:
+        result = (routing_probs, routing_map)
+    if return_dense_scores:
+        result = (*result, dense_scores)
+    return result
+
+
+def normalized_scores_for_aux_loss(
+    logits: torch.Tensor, score_function: str, dense_scores: Optional[torch.Tensor]
+) -> torch.Tensor:
+    """The normalized scores of `compute_routing_scores_for_aux_loss`, from the dense score
+    function values `topk_routing_with_score_function` returned (`return_dense_scores`) when it
+    has them. The values are the same as a second pass over the logits gives."""
+    if score_function == "softmax":
+        if dense_scores is not None:
+            return dense_scores
+        return torch.softmax(logits, dim=-1, dtype=torch.float32)
+    if score_function in ("sigmoid", "sqrtsoftplus"):
+        if dense_scores is None:
+            if score_function == "sigmoid":
+                dense_scores = torch.sigmoid(logits.float())
+            else:
+                dense_scores = torch.nn.functional.softplus(logits.float()).sqrt()
+        return dense_scores / (dense_scores.sum(dim=-1, keepdim=True) + 1e-20)
+    raise ValueError(f"Invalid score_function: {score_function}")
 
 
 def compute_routing_scores_for_aux_loss(
@@ -3783,7 +4147,9 @@ def compute_routing_scores_for_aux_loss(
         if return_topk_plus_one_indices and topk_count > topk:
             topk_plus_one_indices = top_indices[:, topk : topk + 1]
             top_indices = top_indices[:, :topk]
-        routing_map = torch.zeros_like(logits).int().scatter(1, top_indices, 1).bool()
+        routing_map = torch.zeros(logits.shape, dtype=torch.bool, device=logits.device).scatter_(
+            1, top_indices, True
+        )
 
     # Apply padding mask to scores if provided
     if padding_mask is not None:
@@ -4110,6 +4476,61 @@ def get_moe_router_metrics_tracker() -> dict:
     return _MOE_ROUTER_METRICS_TRACKER
 
 
+# The tracker's entries for the metrics of `_MOE_ROUTER_METRIC_SPECS` are views of four buffers,
+# one per (reduce op, shape): [metrics, layers] for scalars and [metrics, layers, experts] for
+# per-expert metrics. The buffers are reduced across ranks, cleared and (for the scalar sums)
+# updated with one operation each instead of one per metric. Built by
+# `_initialize_router_metrics_tracker`; until then, and for any other name, entries are separate
+# tensors as before.
+_MOE_ROUTER_METRIC_BLOCKS: dict = {}
+
+
+def _router_metric_block_key(name: str) -> tuple[str, str]:
+    return ("max" if name in _MOE_ROUTER_MAX_METRICS else "sum", _MOE_ROUTER_METRIC_SPECS[name])
+
+
+def _router_metric_blocks_in_use() -> list[dict]:
+    """The blocks whose views are still the tracker's entries (the tracker dict may have been
+    emptied or refilled from outside)."""
+    tracker = get_moe_router_metrics_tracker()
+    return [
+        block
+        for block in _MOE_ROUTER_METRIC_BLOCKS.values()
+        if all(tracker.get(name) is view for name, view in block["views"].items())
+    ]
+
+
+def save_scalar_sums_to_router_metrics_tracker(
+    values: dict[str, torch.Tensor], layer_number: int, num_layers: int
+) -> None:
+    """`save_to_router_metrics_tracker` for many scalar metrics that are accumulated by sum.
+
+    One add into the scalar-sum block when it exists; the same result as one call per metric.
+    """
+    if layer_number is None:
+        return
+    block = _MOE_ROUTER_METRIC_BLOCKS.get(("sum", "scalar"))
+    tracker = get_moe_router_metrics_tracker()
+    if (
+        block is None
+        or block["buffer"].size(1) != num_layers
+        or any(name not in block["views"] for name in values)
+        or any(tracker.get(name) is not view for name, view in block["views"].items())
+    ):
+        for name, value in values.items():
+            save_to_router_metrics_tracker(name, value, layer_number, num_layers)
+        return
+    buffer = block["buffer"]
+    zero = scalar_constant(0.0, buffer.device, torch.float32)
+    stacked = torch.stack(
+        [
+            values[name].detach().float() if name in values else zero
+            for name in block["names"]
+        ]
+    )
+    buffer[:, layer_number - 1] += stacked
+
+
 def save_to_router_metrics_tracker(
     name: str,
     value: torch.Tensor,
@@ -4188,8 +4609,14 @@ class LMSTESignalTracker(torch.autograd.Function):
 def clear_moe_router_metrics_tracker() -> None:
     """Clear the MoE router metrics tracker."""
     tracker = get_moe_router_metrics_tracker()
-    for values in tracker.values():
-        values.zero_()
+    blocks = _router_metric_blocks_in_use()
+    in_blocks = set()
+    for block in blocks:
+        block["buffer"].zero_()
+        in_blocks.update(block["views"])
+    for name, values in tracker.items():
+        if name not in in_blocks:
+            values.zero_()
 
 
 def _initialize_router_metrics_tracker(
@@ -4199,11 +4626,34 @@ def _initialize_router_metrics_tracker(
     include_weighter_diagnostics: bool = False,
 ) -> None:
     tracker = get_moe_router_metrics_tracker()
-    metric_specs = [_MOE_ROUTER_METRIC_SPECS]
+    # Block storage for the regular metrics; entries that already exist as separate tensors (saved
+    # before the first call) are moved into their block with their values.
+    for name in _MOE_ROUTER_METRIC_SPECS:
+        key = _router_metric_block_key(name)
+        block = _MOE_ROUTER_METRIC_BLOCKS.get(key)
+        shape = (num_layers, num_experts) if key[1] == "expert" else (num_layers,)
+        if block is None or block["buffer"].shape[1:] != shape or block["buffer"].device != device:
+            names = [n for n in _MOE_ROUTER_METRIC_SPECS if _router_metric_block_key(n) == key]
+            buffer = torch.zeros((len(names), *shape), device=device, dtype=torch.float32)
+            block = {
+                "names": names,
+                "buffer": buffer,
+                "views": {n: buffer[i] for i, n in enumerate(names)},
+            }
+            _MOE_ROUTER_METRIC_BLOCKS[key] = block
+        view = block["views"][name]
+        current = tracker.get(name)
+        if current is view:
+            continue
+        if current is not None:
+            if current.shape != view.shape or current.device != view.device:
+                continue  # an entry of another shape stays a separate tensor
+            view.copy_(current)
+        else:
+            view.zero_()
+        tracker[name] = view
     if include_weighter_diagnostics:
-        metric_specs.append(_MOE_WEIGHTER_DIAGNOSTIC_METRIC_SPECS)
-    for specs in metric_specs:
-        for name, shape_type in specs.items():
+        for name, shape_type in _MOE_WEIGHTER_DIAGNOSTIC_METRIC_SPECS.items():
             if name in tracker:
                 continue
             shape = (num_layers, num_experts) if shape_type == "expert" else (num_layers,)
@@ -4228,8 +4678,22 @@ def reduce_moe_router_metrics_tracker_across_ranks(
         pp_group = pg_collection.pp
         tp_dp_cp_group = pg_collection.tp_dp_cp
 
+    # Metrics stored in blocks are reduced one block (one reduce op) at a time.
+    in_blocks = set()
+    for block in _router_metric_blocks_in_use():
+        reduce_op = (
+            torch.distributed.ReduceOp.MAX
+            if block["names"][0] in _MOE_ROUTER_MAX_METRICS
+            else torch.distributed.ReduceOp.SUM
+        )
+        torch.distributed.all_reduce(block["buffer"], group=pp_group, op=reduce_op)
+        torch.distributed.all_reduce(block["buffer"], group=tp_dp_cp_group, op=reduce_op)
+        in_blocks.update(block["views"])
+
     metric_names = [
-        name for name in tracker if name not in _MOE_WEIGHTER_DIAGNOSTIC_METRIC_NAMES
+        name
+        for name in tracker
+        if name not in _MOE_WEIGHTER_DIAGNOSTIC_METRIC_NAMES and name not in in_blocks
     ]
     if include_weighter_diagnostics:
         metric_names.extend(_MOE_WEIGHTER_DIAGNOSTIC_METRIC_SPECS)
@@ -4476,6 +4940,31 @@ def _build_moe_router_metrics_log(
         log[f"{effective_prefix}/router_balance/max_vio_sequence_worst"] = float(
             metrics["sequence_max_vio_max"].float().max().item()
         )
+        log[f"{effective_prefix}/router_balance/min_vio_dispatch_mean"] = float(
+            (
+                metrics["dispatch_min_vio_sum"].float().sum()
+                / dispatch_count.clamp(min=1.0)
+            ).item()
+        )
+        log[f"{effective_prefix}/router_balance/min_vio_sequence_mean"] = float(
+            (
+                metrics["sequence_min_vio_sum"].float().sum()
+                / sequence_count.clamp(min=1.0)
+            ).item()
+        )
+        # Worst layer: the layer with the highest mean over its own calls (or sequences).
+        for log_name, sum_name, count_name in (
+            ("max_vio_dispatch_worst_layer", "dispatch_max_vio_sum", "dispatch_count"),
+            ("min_vio_dispatch_worst_layer", "dispatch_min_vio_sum", "dispatch_count"),
+            ("max_vio_sequence_worst_layer", "sequence_max_vio_sum", "sequence_count"),
+            ("min_vio_sequence_worst_layer", "sequence_min_vio_sum", "sequence_count"),
+        ):
+            layer_count = metrics[count_name].float()
+            layer_used = layer_count > 0
+            layer_mean = metrics[sum_name].float() / layer_count.clamp(min=1.0)
+            log[f"{effective_prefix}/router_balance/{log_name}"] = float(
+                layer_mean[layer_used].max().item() if layer_used.any() else 0.0
+            )
 
         capacity_call_count = metrics["capacity_call_count"].float().sum()
         if capacity_call_count.item() > 0:
@@ -4631,6 +5120,14 @@ def _build_moe_router_metrics_log(
         log[f"{effective_prefix}/vio/MinVioBatch"] = float(train_min_vio.mean().item())
         log[f"{effective_prefix}/vio/MinVioBatchWorstLayer"] = float(train_min_vio.max().item())
         log[f"{effective_prefix}/vio/Top10PctShare"] = float(top10_share.mean().item())
+        # The same per-step values for every MoE layer (ID Balancing paper, Fig. 10).
+        for layer_idx, layer_max_vio, layer_min_vio in zip(
+            torch.nonzero(active_layers, as_tuple=False).flatten().tolist(),
+            train_max_vio.tolist(),
+            train_min_vio.tolist(),
+        ):
+            log[f"{effective_prefix}/vio/MaxVio/Layer {layer_idx}"] = layer_max_vio
+            log[f"{effective_prefix}/vio/MinVio/Layer {layer_idx}"] = layer_min_vio
 
     # Bias updates are recorded once per global batch on every TPxDPxCP rank with the same
     # values, so the rank count cancels in the ratios below.
@@ -4669,6 +5166,7 @@ def _build_moe_router_metrics_log(
         low_load_frac = (active_rel_load < 0.1).float().mean(dim=-1).mean()
         load_p10 = torch.quantile(active_rel_load, 0.1, dim=-1).mean()
         active_min_vio = 1.0 - active_rel_load.min(dim=-1).values  # (n̄ - min_i n_i) / n̄
+        min_vio_per_layer = (1.0 - load_frac.min(dim=-1).values * num_experts).tolist()
         for vio_prefix in vio_prefixes:
             log[f"{vio_prefix}/MaxVioGlobal"] = float(active_max_vio.mean().item())
             log[f"{vio_prefix}/MaxVioGlobalWorstLayer"] = float(active_max_vio.max().item())
@@ -4684,6 +5182,7 @@ def _build_moe_router_metrics_log(
                 log[f"{vio_prefix}/MaxVio/Layer {layer_idx}"] = float(
                     max_vio_per_layer[layer_idx].item()
                 )
+                log[f"{vio_prefix}/MinVio/Layer {layer_idx}"] = min_vio_per_layer[layer_idx]
                 log[f"{vio_prefix}/ZeroLoadFrac/Layer {layer_idx}"] = zero_load_frac_per_layer[
                     layer_idx
                 ]

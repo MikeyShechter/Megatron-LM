@@ -5,15 +5,18 @@ from typing import Optional, Tuple, Union
 
 import torch
 
+from megatron.core import num_microbatches_calculator
 from megatron.core.fusions.fused_selected_row_linear import selected_row_linear
 from megatron.core.jit import jit_fuser
 from megatron.core.transformer.module import MegatronModule
+from megatron.core.transformer.moe import qc_kernels
 from megatron.core.transformer.moe.moe_utils import (
     DIRECT_LOAD_BALANCING_LOSS_TYPES,
     LMSTESignalTracker,
     MoEAuxLossAutoScaler,
     ProcessGroupCollection,
     QB_SHIFT_BATCH_STATS,
+    QuantileCorrectionMicrobatchPool,
     _load_balance_margin,
     _quantile_correction_delta_bias,
     _quantile_correction_mirror_band,
@@ -37,7 +40,11 @@ from megatron.core.transformer.moe.moe_utils import (
     qb_projection_distillation_loss_func,
     qb_selection_lm_ste,
     qb_shift_batch_stats,
+    normalized_scores_for_aux_loss,
     quantile_correction_margin_position,
+    quantile_correction_pooled_delta_bias,
+    save_scalar_sums_to_router_metrics_tracker,
+    scalar_constant,
     router_gating_linear,
     save_to_aux_losses_tracker,
     save_to_metagrad_losses_tracker,
@@ -450,6 +457,15 @@ class TopKRouter(Router):
         # With a global quantile estimator, QB keeps the step's margins (one [tokens, experts]
         # tensor per microbatch) until finalize pools them over the data-parallel group.
         self.qb_margin_buffer = []
+        # Forced QB calibration (megatron/training/qb_force.py), None in normal runs. "record": every
+        # forward keeps its QB scores in qb_force_buffer; "count": every forward adds its
+        # selections to qb_force_counts. Router metrics are not tracked while it is set.
+        self.qb_force_mode = None
+        self.qb_force_buffer = []
+        self.qb_force_counts = None
+        # IQB sweep: when a list, every quantile-balancing forward appends each token's score mass on
+        # its selected experts over its top-k score mass (1 = the router's own top-k), batch-major.
+        self.qb_mass_record = None
         self.qb_on_scores = (
             self.routing_type == "quantile_balancing"
             and self.config.moe_router_quantile_balancing_on_scores
@@ -508,6 +524,20 @@ class TopKRouter(Router):
         self._bias_adder_input_for_load_balance = None
         self._bias_adder_logits_for_load_balance = None
         self._quantile_correction_delta_bias_cache = None
+        # (margin, valid_tokens, routing_map) of that delta_b, when the loss can reuse the margins.
+        self._quantile_correction_margin_cache = None
+        # (global tokens per expert, routing_map) when quantile correction's delta_b already
+        # summed the loss's tokens per expert over the load-balancing group. With the micro-batch
+        # pool: the pool's mean tokens per expert per micro-batch.
+        self._lb_tokens_per_expert_cache = None
+        # `quantile_correction_microbatch_pool`: quantile correction's running pool over the
+        # micro-batches of the current step, emptied after every step
+        # (`reset_quantile_correction_microbatch_pool`).
+        self.qc_microbatch_pool = (
+            QuantileCorrectionMicrobatchPool()
+            if getattr(self.config, "quantile_correction_microbatch_pool", False)
+            else None
+        )
         if self.learnable_bias_type != "none":
             assert self.learnable_bias_type in (
                 "expert_bias",
@@ -695,6 +725,8 @@ class TopKRouter(Router):
             if self.init_selection_bias is not None and not self.qb_on_scores:
                 qb_scores = qb_scores + self.init_selection_bias
             full_indices = self._qb_select_and_record(qb_scores, should_update_beta)
+            if self.qb_force_mode == "record":
+                self.qb_force_buffer.append(qb_scores.clone())
 
             if gather_size > 1:
                 indices = full_indices[
@@ -703,7 +735,7 @@ class TopKRouter(Router):
             else:
                 indices = full_indices
 
-        return topk_routing_with_score_function(
+        probs, routing_map = topk_routing_with_score_function(
             logits,
             self.topk,
             use_pre_softmax=self.config.moe_router_pre_softmax,
@@ -712,6 +744,9 @@ class TopKRouter(Router):
             fused=self.config.moe_router_fusion,
             precomputed_indices=indices,
         )
+        if self.qb_force_mode == "count":
+            self.qb_force_counts += routing_map.sum(dim=0)
+        return probs, routing_map
 
     def qc_qb_routing(self, logits: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """QC + QB routing (`quantile_correction_qb_routing`): each token's top-k of the scores QC
@@ -1047,14 +1082,21 @@ class TopKRouter(Router):
         use_global_lb = getattr(self.config, "moe_use_global_lb", False)
         reduce_group = self.tp_dp_cp_group if use_global_lb else self.tp_cp_group
 
-        global_tokens_per_expert, local_num_tokens, total_num_tokens = (
-            get_tokens_per_expert_and_token_count(
-                routing_map=routing_map,
-                reduce_group=reduce_group,
-                topk=self.topk,
-                with_padding_mask=with_padding_mask,
+        tokens_cache = self._lb_tokens_per_expert_cache
+        if tokens_cache is not None and tokens_cache[1] is routing_map and not with_padding_mask:
+            # Quantile correction's delta_b summed this map's tokens per expert over the group.
+            global_tokens_per_expert = tokens_cache[0]
+            local_num_tokens = routing_map.shape[0]
+            total_num_tokens = local_num_tokens * reduce_group.size()
+        else:
+            global_tokens_per_expert, local_num_tokens, total_num_tokens = (
+                get_tokens_per_expert_and_token_count(
+                    routing_map=routing_map,
+                    reduce_group=reduce_group,
+                    topk=self.topk,
+                    with_padding_mask=with_padding_mask,
+                )
             )
-        )
 
         load_balance_ste_type, load_balance_ste_width, load_balance_tanh_ste_slope = (
             get_load_balance_ste_params(self.config)
@@ -1123,7 +1165,15 @@ class TopKRouter(Router):
             quantile_correction_window_scale=getattr(
                 self.config, "quantile_correction_window_scale", 1.0
             ),
+            # Without a padding mask every row of the routing map selects top-k experts.
+            all_tokens_valid=padding_mask is None,
         )
+        # Quantile correction: the margins its delta_b came from, if they are the loss's margins
+        # (shared top-k: the same margin input, routing map and indices).
+        margin_cache = self._quantile_correction_margin_cache
+        quantile_correction_margin = None
+        if margin_cache is not None and not biased and margin_cache[2] is routing_map:
+            quantile_correction_margin = (margin_cache[0], margin_cache[1])
         for load_balancing_type, direct_aux_loss_coeff in direct_loss_coeffs:
             quantile_correction_delta_bias = (
                 self._quantile_correction_delta_bias_cache
@@ -1155,6 +1205,11 @@ class TopKRouter(Router):
                 quantile_correction_unnormalized=quantile_correction_unnormalized,
                 quantile_correction_extended_window=quantile_correction_extended_window,
                 quantile_correction_count_normalized=quantile_correction_count_normalized,
+                quantile_correction_margin=(
+                    quantile_correction_margin
+                    if load_balancing_type == "quantile_correction_ste"
+                    else None
+                ),
                 **new_ste_kwargs,
             )
             metagrad_coeff_loss = None
@@ -1232,6 +1287,8 @@ class TopKRouter(Router):
                 metagrad_width_loss=metagrad_width_loss,
                 metagrad_coeff_loss=metagrad_coeff_loss,
             )
+        self._quantile_correction_margin_cache = None
+        self._lb_tokens_per_expert_cache = None
         return probs
 
     def _apply_qb_projection_distillation(
@@ -1786,10 +1843,33 @@ class TopKRouter(Router):
         return LMSTESignalTracker.apply(scores, valid, kind, layer_number, num_layers)
 
     def quantile_correction_delta_b(
-        self, margin_input: torch.Tensor, routing_map: torch.Tensor
+        self,
+        margin_input: torch.Tensor,
+        routing_map: torch.Tensor,
+        all_tokens_valid: bool = False,
+        topk_indices: Optional[torch.Tensor] = None,
+        topk_plus_one_indices: Optional[torch.Tensor] = None,
+        lb_routing_map: Optional[torch.Tensor] = None,
+        pool_microbatches: bool = False,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Quantile correction's shift for `routing_map` on `margin_input` (the scores QC takes its
         margins on), over QC's load-balancing group.
+
+        `pool_microbatches`: this forward is part of a training step. With
+        `quantile_correction_microbatch_pool` and more than one micro-batch per step, delta_b and
+        the loss's tokens per expert then come from the step's micro-batches so far
+        (`quantile_correction_pooled_delta_bias`).
+
+        `all_tokens_valid`: the caller knows every row of `routing_map` selects an expert, so the
+        global quantile need not check the valid-token mask (a GPU-to-CPU synchronization).
+
+        `topk_indices` / `topk_plus_one_indices`: the top-k call `routing_map` was scattered from,
+        if the caller has it; the margins' thresholds are then read at those indices instead of
+        searched in the [tokens, experts] matrix.
+
+        `lb_routing_map`: the routing map the load-balancing loss will count its tokens per expert
+        on. With the exact estimator they are summed over the group on the quantile's first
+        all-reduce and left in `_lb_tokens_per_expert_cache`, which saves the loss a collective.
 
         Returns the step-1 margins, their valid tokens and step-1 delta_b, and the delta_b the STE
         windows use: step 1 refined by the further dual steps of moe_quantile_bias_iterations (the
@@ -1798,20 +1878,60 @@ class TopKRouter(Router):
         margin_position = quantile_correction_margin_position(
             getattr(self.config, "quantile_correction_exact_margin", False)
         )
-        margin, valid_tokens = _load_balance_margin(margin_input, routing_map, margin_position)
+        margin, valid_tokens = _load_balance_margin(
+            margin_input,
+            routing_map,
+            margin_position,
+            topk_indices=topk_indices,
+            topk_plus_one_indices=topk_plus_one_indices,
+        )
         use_global_lb = getattr(self.config, "moe_use_global_lb", False)
         reduce_group = self.tp_dp_cp_group if use_global_lb else self.tp_cp_group
         mean_local = getattr(self.config, "quantile_correction_mean_local", False)
+        local_tokens_per_expert = None
+        if lb_routing_map is not None and self.config.moe_quantile_estimator == "exact":
+            local_tokens_per_expert = lb_routing_map.sum(dim=0)
+        if (
+            pool_microbatches
+            and self.qc_microbatch_pool is not None
+            and self.config.moe_quantile_estimator == "exact"
+            and self.config.moe_quantile_bias_iterations <= 1
+            and not mean_local
+        ):
+            num_microbatches = num_microbatches_calculator.get_num_microbatches()
+            if num_microbatches > 1:
+                delta_bias, mean_tokens_per_expert = quantile_correction_pooled_delta_bias(
+                    margin,
+                    valid_tokens,
+                    self.topk,
+                    self.config.num_moe_experts,
+                    reduce_group,
+                    self.qc_microbatch_pool,
+                    num_microbatches,
+                    local_tokens_per_expert=local_tokens_per_expert,
+                    all_tokens_valid=all_tokens_valid,
+                )
+                if mean_tokens_per_expert is not None:
+                    self._lb_tokens_per_expert_cache = (mean_tokens_per_expert, lb_routing_map)
+                return margin, valid_tokens, delta_bias, delta_bias
         first_step_delta_bias = _quantile_correction_delta_bias(
             margin,
-            valid_tokens,
+            (
+                None
+                if all_tokens_valid and self.config.moe_quantile_estimator != "legacy"
+                else valid_tokens
+            ),
             self.topk,
             self.config.num_moe_experts,
             reduce_group,
             mean_local=mean_local,
             estimator=self.config.moe_quantile_estimator,
             num_bins=self.config.moe_quantile_histogram_bins,
+            extra_sum=local_tokens_per_expert,
         )
+        if local_tokens_per_expert is not None:
+            first_step_delta_bias, global_tokens_per_expert = first_step_delta_bias
+            self._lb_tokens_per_expert_cache = (global_tokens_per_expert, lb_routing_map)
         delta_bias = _quantile_correction_refined_delta_bias(
             margin_input,
             routing_map,
@@ -1840,44 +1960,133 @@ class TopKRouter(Router):
         expert_capacity: Optional[int] = None,
         padding_mask: Optional[torch.Tensor] = None,
         margin_routing_map: Optional[torch.Tensor] = None,
+        dispatch_topk_indices: Optional[torch.Tensor] = None,
+        shared_lb_topk: Optional[Tuple[torch.Tensor, Optional[torch.Tensor]]] = None,
+        lb_routing_map: Optional[torch.Tensor] = None,
     ) -> None:
         """Accumulate router diagnostics for later logging.
 
         `margin_routing_map` is the routing the quantile-correction delta_b and the QB-shift
         diagnostics take their margins against, if not `attempted_routing_map` (QC + QB: the
         router's own unbiased top-k).
+
+        `dispatch_topk_indices` ([tokens, top-k]) are the indices `attempted_probs` and
+        `attempted_routing_map` were scattered from, when the caller has them: the probabilities
+        are then zero outside those entries, and the weight metrics read the top-k entries instead
+        of the whole [tokens, experts] matrix.
+
+        `shared_lb_topk` (top-k indices, top-k-plus-one indices): set when the load-balancing loss
+        shares the dispatch top-k. Quantile correction then reads its delta_b margins' thresholds
+        at those indices and keeps the margins for the loss.
+
+        `lb_routing_map`: the routing map the load-balancing loss of this call will count its
+        tokens per expert on (see `quantile_correction_delta_b`), if a loss follows.
+
+        Nothing here is differentiated, so it all runs without autograd.
         """
         if self.layer_number is None:
             return
+        grad_enabled = torch.is_grad_enabled()
+        with torch.no_grad():
+            self._save_router_metrics_no_grad(
+                probs,
+                scores_for_aux_loss,
+                logits,
+                attempted_routing_map,
+                accepted_routing_map,
+                seq_length,
+                bsz,
+                weighter_logits=weighter_logits,
+                expert_capacity=expert_capacity,
+                padding_mask=padding_mask,
+                margin_routing_map=margin_routing_map,
+                dispatch_topk_indices=dispatch_topk_indices,
+                shared_lb_topk=shared_lb_topk,
+                lb_routing_map=lb_routing_map,
+                grad_enabled=grad_enabled,
+            )
 
+    def _save_router_metrics_no_grad(
+        self,
+        probs: torch.Tensor,
+        scores_for_aux_loss: torch.Tensor,
+        logits: torch.Tensor,
+        attempted_routing_map: torch.Tensor,
+        accepted_routing_map: torch.Tensor,
+        seq_length: int,
+        bsz: int,
+        weighter_logits: Optional[torch.Tensor],
+        expert_capacity: Optional[int],
+        padding_mask: Optional[torch.Tensor],
+        margin_routing_map: Optional[torch.Tensor],
+        dispatch_topk_indices: Optional[torch.Tensor],
+        shared_lb_topk: Optional[Tuple[torch.Tensor, Optional[torch.Tensor]]],
+        lb_routing_map: Optional[torch.Tensor],
+        grad_enabled: bool,
+    ) -> None:
+        # Without token dropping the accepted map is the attempted map: its load is the same and
+        # every drop statistic is zero, so none of them is computed from the maps.
+        no_drop = accepted_routing_map is attempted_routing_map
         attempted_routing_map = attempted_routing_map.bool()
-        # In pad-to-capacity mode accepted_routing_map also contains padding slots.
-        # Intersect it with the attempted map so accepted load only counts real routes.
-        accepted_routing_map = attempted_routing_map & accepted_routing_map.bool()
+        if not no_drop:
+            # In pad-to-capacity mode accepted_routing_map also contains padding slots.
+            # Intersect it with the attempted map so accepted load only counts real routes.
+            accepted_routing_map = attempted_routing_map & accepted_routing_map.bool()
         if padding_mask is not None:
             valid_mask = ~padding_mask.unsqueeze(-1)
             attempted_routing_map = attempted_routing_map & valid_mask
-            accepted_routing_map = accepted_routing_map & valid_mask
+            if not no_drop:
+                accepted_routing_map = accepted_routing_map & valid_mask
+        if no_drop:
+            accepted_routing_map = attempted_routing_map
         # routing_map_for_aux_loss, the only map passed here, already excludes padding tokens.
         margin_routing_map = (
             attempted_routing_map if margin_routing_map is None else margin_routing_map.bool()
         )
 
+        device = attempted_routing_map.device
+        zero = scalar_constant(0.0, device)
+        one = scalar_constant(1.0, device)
         valid_tokens = attempted_routing_map.any(dim=-1)
         token_count = valid_tokens.sum().float()
-        tokens_per_expert = attempted_routing_map.float().sum(dim=0)
-        accepted_tokens_per_expert = accepted_routing_map.float().sum(dim=0)
+        # Loads are whole numbers far below 2^24: the int64 sum of the bool map, cast to float32,
+        # equals the float32 sum of the cast map.
+        tokens_per_expert = attempted_routing_map.sum(dim=0).float()
+        accepted_tokens_per_expert = (
+            tokens_per_expert if no_drop else accepted_routing_map.sum(dim=0).float()
+        )
         scores = scores_for_aux_loss.float()
         probs = probs.float()
 
         eps = 1e-9
-        entropy_per_token = -(scores * (scores + eps).log()).sum(dim=-1)
-        entropy_per_token = entropy_per_token / scores.new_tensor(self.config.num_moe_experts).log()
+        # One pass per sum with the kernels. They add in another order than torch.sum, so these
+        # two logged metrics agree with the PyTorch path up to rounding.
+        score_sums = qc_kernels.xlogx_row_sums_and_column_sums(scores, eps)
+        if score_sums is not None:
+            entropy_per_token = -score_sums[0]
+            prob_sum = score_sums[1]
+        else:
+            entropy_per_token = -(scores * (scores + eps).log()).sum(dim=-1)
+            prob_sum = scores.sum(dim=0)
+        entropy_per_token = (
+            entropy_per_token
+            / scalar_constant(float(self.config.num_moe_experts), device, scores.dtype).log()
+        )
         entropy_sum = (entropy_per_token * valid_tokens.float()).sum()
-        prob_sum = scores.sum(dim=0)
 
         topk_count = min(2, probs.size(-1))
-        top_coefficients = torch.topk(probs, k=topk_count, dim=-1).values
+        # The probabilities are zero outside the top-k entries (and no selected one is negative),
+        # so their two largest values per token are the two largest of the top-k entries.
+        probs_on_topk = (
+            dispatch_topk_indices is not None
+            and no_drop
+            and dispatch_topk_indices.size(-1) >= topk_count
+        )
+        if probs_on_topk:
+            selected_probs_on_topk = torch.gather(probs, dim=-1, index=dispatch_topk_indices)
+            top_coefficients = torch.topk(selected_probs_on_topk, k=topk_count, dim=-1).values
+        else:
+            top_coefficients = torch.topk(probs, k=topk_count, dim=-1).values
         top1_coef = top_coefficients[:, 0]
         if topk_count == 2:
             top2_coef = top_coefficients[:, 1]
@@ -1902,21 +2111,19 @@ class TopKRouter(Router):
             weighter_top1_sum = (selected_probs.max(dim=-1).values * valid_tokens.float()).sum()
             weighter_weight_sum = selected_probs.sum(dim=0)
 
-        ste_in_rect_count = token_count.new_tensor(0.0)
-        ste_all_experts_in_rect_count = token_count.new_tensor(0.0)
+        ste_in_rect_count = zero
+        ste_all_experts_in_rect_count = zero
         ste_selected_count = tokens_per_expert.sum()
         ste_over_rect_count = torch.zeros_like(tokens_per_expert)
-        ste_window_call_count = token_count.new_tensor(0.0)
-        ste_window_counts = {
-            name: token_count.new_tensor(0.0) for name in ("half_r", "1r", "2r", "4r")
-        }
+        ste_window_call_count = zero
+        ste_window_counts = {name: zero for name in ("half_r", "1r", "2r", "4r")}
         ste_window_expert_count = torch.zeros_like(tokens_per_expert)
         ste_window_selected_expert_count = torch.zeros_like(tokens_per_expert)
         quantile_delta_bias = None
         first_step_delta_bias = None
-        quantile_affected_entry_count = token_count.new_tensor(0.0)
-        quantile_mirror_entry_count = token_count.new_tensor(0.0)
-        quantile_inv_window_width_max = token_count.new_tensor(0.0)
+        quantile_affected_entry_count = zero
+        quantile_mirror_entry_count = zero
+        quantile_inv_window_width_max = zero
         load_balance_ste_type, load_balance_ste_width, _ = get_load_balance_ste_params(self.config)
         if (not self.training) and load_balance_ste_type == "full":
             # Preserve the existing STE-support metrics for comparisons: every
@@ -1965,7 +2172,7 @@ class TopKRouter(Router):
                 boundary_entries & (abs_margin < support_radius) & attempted_routing_map
             ).float().sum(dim=0)
             ste_window_counts["1r"] = ste_window_expert_count.sum()
-            ste_window_call_count = token_count.new_tensor(1.0)
+            ste_window_call_count = one
 
         quantile_post_margin = getattr(self.config, "quantile_correction_post_margin", False)
         if self.has_aux_loss_type("quantile_correction_ste"):
@@ -1981,9 +2188,24 @@ class TopKRouter(Router):
                 quantile_valid_tokens,
                 first_step_delta_bias,
                 quantile_delta_bias,
-            ) = self.quantile_correction_delta_b(margin_input, margin_routing_map)
+            ) = self.quantile_correction_delta_b(
+                margin_input,
+                margin_routing_map,
+                all_tokens_valid=padding_mask is None,
+                topk_indices=None if shared_lb_topk is None else shared_lb_topk[0],
+                topk_plus_one_indices=None if shared_lb_topk is None else shared_lb_topk[1],
+                lb_routing_map=lb_routing_map,
+                pool_microbatches=self.training and grad_enabled,
+            )
             self._quantile_correction_delta_bias_cache = quantile_delta_bias
-            if self.qc_routing_bias is not None and self.training and torch.is_grad_enabled():
+            if shared_lb_topk is not None and self.config.moe_quantile_bias_iterations <= 1:
+                # The loss takes its margins on the same input, map and indices.
+                self._quantile_correction_margin_cache = (
+                    quantile_margin,
+                    quantile_valid_tokens,
+                    margin_routing_map,
+                )
+            if self.qc_routing_bias is not None and self.training and grad_enabled:
                 # QC + QB: finalize takes the next routing bias from the step's pooled batch.
                 self.qc_routing_buffer.append(
                     (margin_input.detach(), margin_routing_map, quantile_delta_bias)
@@ -2073,64 +2295,96 @@ class TopKRouter(Router):
 
         attempted_assignment_count = tokens_per_expert.sum()
         accepted_assignment_count = accepted_tokens_per_expert.sum()
-        dropped_routing_map = attempted_routing_map & ~accepted_routing_map
-        dropped_assignment_count = dropped_routing_map.float().sum()
-        tokens_with_any_drop_count = dropped_routing_map.any(dim=-1).float().sum()
-        fully_dropped_token_count = (
-            valid_tokens & ~accepted_routing_map.any(dim=-1)
-        ).float().sum()
-        attempted_routing_weight_sum = (probs * attempted_routing_map.float()).sum()
-        dropped_routing_weight_sum = (probs * dropped_routing_map.float()).sum()
+        if no_drop:
+            dropped_routing_map = None
+            dropped_assignment_count = zero
+            tokens_with_any_drop_count = zero
+            fully_dropped_token_count = zero
+            dropped_routing_weight_sum = zero
+        else:
+            dropped_routing_map = attempted_routing_map & ~accepted_routing_map
+            dropped_assignment_count = dropped_routing_map.float().sum()
+            tokens_with_any_drop_count = dropped_routing_map.any(dim=-1).float().sum()
+            fully_dropped_token_count = (
+                valid_tokens & ~accepted_routing_map.any(dim=-1)
+            ).float().sum()
+            dropped_routing_weight_sum = (probs * dropped_routing_map.float()).sum()
+        if probs_on_topk and padding_mask is None:
+            # Zero outside the attempted map already: the masked product is the tensor itself.
+            attempted_routing_weight_sum = probs.sum()
+        else:
+            attempted_routing_weight_sum = (probs * attempted_routing_map.float()).sum()
+
+        num_experts_constant = scalar_constant(float(self.config.num_moe_experts), device)
 
         def max_vio_from_load(load: torch.Tensor) -> torch.Tensor:
             assignment_count = load.sum(dim=-1)
             max_vio = (
                 load.max(dim=-1).values
-                * load.new_tensor(self.config.num_moe_experts)
+                * num_experts_constant.to(dtype=load.dtype)
                 / assignment_count.clamp(min=1.0)
                 - 1.0
             )
             return torch.where(assignment_count > 0, max_vio, torch.zeros_like(max_vio))
 
+        def min_vio_from_load(load: torch.Tensor) -> torch.Tensor:
+            # (mean load - min load) / mean load = 1 - E * min_e f_e; 1 when an expert gets nothing.
+            assignment_count = load.sum(dim=-1)
+            min_vio = 1.0 - (
+                load.min(dim=-1).values
+                * num_experts_constant.to(dtype=load.dtype)
+                / assignment_count.clamp(min=1.0)
+            )
+            return torch.where(assignment_count > 0, min_vio, torch.zeros_like(min_vio))
+
         dispatch_max_vio = max_vio_from_load(tokens_per_expert)
-        accepted_dispatch_max_vio = max_vio_from_load(accepted_tokens_per_expert)
-        dispatch_count = token_count.new_tensor(1.0)
+        dispatch_min_vio = min_vio_from_load(tokens_per_expert)
+        accepted_dispatch_max_vio = (
+            dispatch_max_vio if no_drop else max_vio_from_load(accepted_tokens_per_expert)
+        )
+        dispatch_count = one
 
         sequence_load = attempted_routing_map.reshape(
             seq_length, bsz, self.config.num_moe_experts
-        ).float().sum(dim=0)
+        ).sum(dim=0).float()
         sequence_assignment_count = sequence_load.sum(dim=-1)
         valid_sequences = sequence_assignment_count > 0
         sequence_max_vio = max_vio_from_load(sequence_load)
         sequence_count = valid_sequences.float().sum()
         sequence_max_vio_sum = (sequence_max_vio * valid_sequences.float()).sum()
         sequence_max_vio_max = sequence_max_vio.max()
-        sequence_dropped_assignment_count = dropped_routing_map.reshape(
-            seq_length, bsz, self.config.num_moe_experts
-        ).float().sum(dim=(0, 2))
-        sequence_assignment_drop_fraction = (
-            sequence_dropped_assignment_count
-            / sequence_assignment_count.clamp(min=1.0)
-        )
-        sequence_assignment_drop_fraction = torch.where(
-            valid_sequences,
-            sequence_assignment_drop_fraction,
-            torch.zeros_like(sequence_assignment_drop_fraction),
-        )
-        sequence_assignment_drop_fraction_sum = sequence_assignment_drop_fraction.sum()
-        sequence_assignment_drop_fraction_max = sequence_assignment_drop_fraction.max()
-        sequences_with_any_drop_count = (
-            sequence_dropped_assignment_count > 0
-        ).float().sum()
+        sequence_min_vio_sum = (min_vio_from_load(sequence_load) * valid_sequences.float()).sum()
+        if no_drop:
+            sequence_assignment_drop_fraction_sum = zero
+            sequence_assignment_drop_fraction_max = zero
+            sequences_with_any_drop_count = zero
+        else:
+            sequence_dropped_assignment_count = dropped_routing_map.reshape(
+                seq_length, bsz, self.config.num_moe_experts
+            ).float().sum(dim=(0, 2))
+            sequence_assignment_drop_fraction = (
+                sequence_dropped_assignment_count
+                / sequence_assignment_count.clamp(min=1.0)
+            )
+            sequence_assignment_drop_fraction = torch.where(
+                valid_sequences,
+                sequence_assignment_drop_fraction,
+                torch.zeros_like(sequence_assignment_drop_fraction),
+            )
+            sequence_assignment_drop_fraction_sum = sequence_assignment_drop_fraction.sum()
+            sequence_assignment_drop_fraction_max = sequence_assignment_drop_fraction.max()
+            sequences_with_any_drop_count = (
+                sequence_dropped_assignment_count > 0
+            ).float().sum()
 
-        capacity_slot_count = token_count.new_tensor(0.0)
-        capacity_call_count = token_count.new_tensor(0.0)
-        capacity_max_load_ratio = token_count.new_tensor(0.0)
-        overflowed_expert_fraction = token_count.new_tensor(0.0)
+        capacity_slot_count = zero
+        capacity_call_count = zero
+        capacity_max_load_ratio = zero
+        overflowed_expert_fraction = zero
         if expert_capacity is not None:
             capacity = token_count.new_tensor(float(expert_capacity))
             capacity_slot_count = capacity * self.config.num_moe_experts
-            capacity_call_count = token_count.new_tensor(1.0)
+            capacity_call_count = one
             capacity_max_load_ratio = tokens_per_expert.max() / capacity.clamp(min=1.0)
             overflowed_expert_fraction = (tokens_per_expert > capacity).float().mean()
 
@@ -2142,6 +2396,7 @@ class TopKRouter(Router):
         else:
             layer_number = self.layer_number
 
+        # Per-expert metrics and the metrics kept by maximum: one tracker update each.
         save_to_router_metrics_tracker(
             "tokens_per_expert", tokens_per_expert, layer_number, num_layers
         )
@@ -2152,33 +2407,9 @@ class TopKRouter(Router):
             num_layers,
         )
         save_to_router_metrics_tracker("prob_sum", prob_sum, layer_number, num_layers)
-        save_to_router_metrics_tracker("token_count", token_count, layer_number, num_layers)
-        save_to_router_metrics_tracker("entropy_sum", entropy_sum, layer_number, num_layers)
-        save_to_router_metrics_tracker(
-            "avg_1_2_coef_diff_sum", avg_1_2_coef_diff_sum, layer_number, num_layers
-        )
-        save_to_router_metrics_tracker(
-            "ste_in_rect_count", ste_in_rect_count, layer_number, num_layers
-        )
-        save_to_router_metrics_tracker(
-            "ste_all_experts_in_rect_count",
-            ste_all_experts_in_rect_count,
-            layer_number,
-            num_layers,
-        )
-        save_to_router_metrics_tracker(
-            "ste_selected_count", ste_selected_count, layer_number, num_layers
-        )
         save_to_router_metrics_tracker(
             "ste_over_rect_count", ste_over_rect_count, layer_number, num_layers
         )
-        save_to_router_metrics_tracker(
-            "ste_window_call_count", ste_window_call_count, layer_number, num_layers
-        )
-        for name, count in ste_window_counts.items():
-            save_to_router_metrics_tracker(
-                f"ste_window_count_{name}", count, layer_number, num_layers
-            )
         save_to_router_metrics_tracker(
             "ste_window_expert_count", ste_window_expert_count, layer_number, num_layers
         )
@@ -2188,19 +2419,25 @@ class TopKRouter(Router):
             layer_number,
             num_layers,
         )
+        # Scalar metrics accumulated by sum: one tracker update for all of them.
+        scalar_sums = {
+            "token_count": token_count,
+            "entropy_sum": entropy_sum,
+            "avg_1_2_coef_diff_sum": avg_1_2_coef_diff_sum,
+            "ste_in_rect_count": ste_in_rect_count,
+            "ste_all_experts_in_rect_count": ste_all_experts_in_rect_count,
+            "ste_selected_count": ste_selected_count,
+            "ste_window_call_count": ste_window_call_count,
+        }
+        for name, count in ste_window_counts.items():
+            scalar_sums[f"ste_window_count_{name}"] = count
         if qb_shift is not None:
             save_to_router_metrics_tracker("qb_shift_sum", qb_shift, layer_number, num_layers)
-            save_to_router_metrics_tracker(
-                "qb_shift_count", qb_shift.new_tensor(1.0), layer_number, num_layers
-            )
+            scalar_sums["qb_shift_count"] = one
         if qb_batch_stats is not None:
             for name, value in zip(QB_SHIFT_BATCH_STATS, qb_batch_stats.unbind()):
-                save_to_router_metrics_tracker(
-                    f"qb_shift_batch_{name}_sum", value, layer_number, num_layers
-                )
-            save_to_router_metrics_tracker(
-                "qb_shift_batch_count", qb_batch_stats.new_tensor(1.0), layer_number, num_layers
-            )
+                scalar_sums[f"qb_shift_batch_{name}_sum"] = value
+            scalar_sums["qb_shift_batch_count"] = one
         if quantile_delta_bias is not None:
             save_to_router_metrics_tracker(
                 "quantile_delta_bias_sum",
@@ -2208,24 +2445,9 @@ class TopKRouter(Router):
                 layer_number,
                 num_layers,
             )
-            save_to_router_metrics_tracker(
-                "quantile_delta_bias_count",
-                quantile_delta_bias.new_tensor(1.0),
-                layer_number,
-                num_layers,
-            )
-            save_to_router_metrics_tracker(
-                "quantile_affected_entry_count",
-                quantile_affected_entry_count,
-                layer_number,
-                num_layers,
-            )
-            save_to_router_metrics_tracker(
-                "quantile_mirror_entry_count",
-                quantile_mirror_entry_count,
-                layer_number,
-                num_layers,
-            )
+            scalar_sums["quantile_delta_bias_count"] = one
+            scalar_sums["quantile_affected_entry_count"] = quantile_affected_entry_count
+            scalar_sums["quantile_mirror_entry_count"] = quantile_mirror_entry_count
             save_to_router_metrics_tracker(
                 "quantile_inv_window_width_max",
                 quantile_inv_window_width_max,
@@ -2235,19 +2457,14 @@ class TopKRouter(Router):
         for name, value in (
             ("dispatch_count", dispatch_count),
             ("dispatch_max_vio_sum", dispatch_max_vio),
-            ("dispatch_max_vio_max", dispatch_max_vio),
+            ("dispatch_min_vio_sum", dispatch_min_vio),
             ("accepted_dispatch_max_vio_sum", accepted_dispatch_max_vio),
-            ("accepted_dispatch_max_vio_max", accepted_dispatch_max_vio),
             ("sequence_count", sequence_count),
             ("sequence_max_vio_sum", sequence_max_vio_sum),
-            ("sequence_max_vio_max", sequence_max_vio_max),
+            ("sequence_min_vio_sum", sequence_min_vio_sum),
             (
                 "sequence_assignment_drop_fraction_sum",
                 sequence_assignment_drop_fraction_sum,
-            ),
-            (
-                "sequence_assignment_drop_fraction_max",
-                sequence_assignment_drop_fraction_max,
             ),
             ("sequences_with_any_drop_count", sequences_with_any_drop_count),
             ("attempted_assignment_count", attempted_assignment_count),
@@ -2260,8 +2477,19 @@ class TopKRouter(Router):
             ("capacity_slot_count", capacity_slot_count),
             ("capacity_call_count", capacity_call_count),
             ("capacity_max_load_ratio_sum", capacity_max_load_ratio),
-            ("capacity_max_load_ratio_max", capacity_max_load_ratio),
             ("overflowed_expert_fraction_sum", overflowed_expert_fraction),
+        ):
+            scalar_sums[name] = value
+        save_scalar_sums_to_router_metrics_tracker(scalar_sums, layer_number, num_layers)
+        for name, value in (
+            ("dispatch_max_vio_max", dispatch_max_vio),
+            ("accepted_dispatch_max_vio_max", accepted_dispatch_max_vio),
+            ("sequence_max_vio_max", sequence_max_vio_max),
+            (
+                "sequence_assignment_drop_fraction_max",
+                sequence_assignment_drop_fraction_max,
+            ),
+            ("capacity_max_load_ratio_max", capacity_max_load_ratio),
         ):
             save_to_router_metrics_tracker(name, value, layer_number, num_layers)
 
@@ -2713,6 +2941,8 @@ class TopKRouter(Router):
             weighter_logits = weighter_logits.view(-1, self.config.num_moe_experts)
         raw_router_logits = logits
         self._quantile_correction_delta_bias_cache = None
+        self._quantile_correction_margin_cache = None
+        self._lb_tokens_per_expert_cache = None
 
         # Flatten padding_mask to [num_tokens] if provided
         if padding_mask is not None:
@@ -2806,6 +3036,29 @@ class TopKRouter(Router):
         counterfactual_selected_indices = None
         counterfactual_extra_indices = None
         counterfactual_routing_map = None
+        # Top-k indices the plain branch scattered probs and routing_map from.
+        dispatch_topk_indices = None
+        # Shared top-k (`moe_router_shared_lb_topk`, off by default): the plain router's dispatch
+        # top-k and score-function pass also serve the load-balancing loss and the metrics, which
+        # otherwise repeat both on the normalized scores.
+        share_lb_topk = (
+            getattr(self.config, "moe_router_shared_lb_topk", False)
+            and not self.use_separate_weighter
+            and self.routing_type not in ("sinkhorn", "quantile_balancing")
+            and self.qc_routing_bias is None
+            and selection_bias is None
+            and not self.config.moe_router_fusion
+            and self.router_replay is None
+            and not self.config.moe_router_group_topk
+            and not self.config.init_moe_router_zero
+            and padding_mask is None
+            and self.config.moe_expert_capacity_factor is None
+            and not learnable_bias_affects_weights
+            and not self._uses_bias_adder()
+            and (should_apply_aux_loss or self.layer_number is not None)
+        )
+        shared_topk_plus_one_indices = None
+        shared_dense_scores = None
 
         # Calculate probs and routing_map for token dispatching
         if self.use_separate_weighter and self.routing_type not in (
@@ -2926,6 +3179,17 @@ class TopKRouter(Router):
                 padding_mask is None
             ), "Quantile balancing routing does not support padding masks yet."
             probs, routing_map = self.quantile_balancing(logits)
+            if self.qb_mass_record is not None:
+                with torch.no_grad():
+                    # The router's own scores (softmax probabilities, or sqrtsoftplus / sigmoid scores):
+                    # the ratio of sums does not depend on their normalization.
+                    full = self._compute_selection_scores(logits)
+                    own = full.topk(self.topk, dim=-1).values.sum(dim=-1)
+                    selected = (full * routing_map).sum(dim=-1)
+                    self.qb_mass_record.append(
+                        (selected / own).view(seq_length, bsz).t().reshape(-1)
+                    )
+                    del full
             qb_lm_ste_width = getattr(self.config, "moe_router_qb_lm_ste_width", 0.0)
             if qb_lm_ste_width > 0.0 and self.training and torch.is_grad_enabled():
                 probs = qb_selection_lm_ste(
@@ -2943,7 +3207,37 @@ class TopKRouter(Router):
                 )
         elif self.qc_routing_bias is not None:
             probs, routing_map = self.qc_qb_routing(logits)
+        elif share_lb_topk:
+            # One score-function pass and one top-k (top-k-plus-one if a loss needs the runner-up)
+            # for dispatch, the load-balancing loss and the metrics.
+            want_topk_plus_one = should_return_top_indices and should_return_topk_plus_one_indices
+            routing_output = topk_routing_with_score_function(
+                logits,
+                self.topk,
+                use_pre_softmax=self.config.moe_router_pre_softmax,
+                scaling_factor=self.config.moe_router_topk_scaling_factor,
+                score_function=self.score_function,
+                return_top_indices=True,
+                return_topk_plus_one_indices=want_topk_plus_one,
+                expert_bias_post_softmax=self.expert_bias_post_softmax,
+                return_dense_scores=True,
+                fast_topk=True,
+            )
+            if want_topk_plus_one:
+                (
+                    probs,
+                    routing_map,
+                    dispatch_topk_indices,
+                    shared_topk_plus_one_indices,
+                    shared_dense_scores,
+                ) = routing_output
+            else:
+                probs, routing_map, dispatch_topk_indices, shared_dense_scores = routing_output
+                shared_topk_plus_one_indices = None
         else:
+            # The top-k indices are also returned for the metrics (the same top-k call; asking
+            # for them does not change what is selected). The fused op cannot return them.
+            return_dispatch_indices = not self.config.moe_router_fusion
             routing_output = topk_routing_with_score_function(
                 logits,
                 self.topk,
@@ -2955,7 +3249,7 @@ class TopKRouter(Router):
                 expert_bias=selection_bias,
                 fused=self.config.moe_router_fusion,
                 router_replay=self.router_replay,
-                return_top_indices=should_return_selection_top_indices,
+                return_top_indices=should_return_selection_top_indices or return_dispatch_indices,
                 return_topk_plus_one_indices=(
                     should_return_selection_top_indices and should_return_topk_plus_one_indices
                 ),
@@ -2973,8 +3267,12 @@ class TopKRouter(Router):
                     selection_topk_indices,
                     selection_topk_plus_one_indices,
                 ) = routing_output
+                dispatch_topk_indices = selection_topk_indices
             elif should_return_selection_top_indices:
                 probs, routing_map, selection_topk_indices = routing_output
+                dispatch_topk_indices = selection_topk_indices
+            elif return_dispatch_indices:
+                probs, routing_map, dispatch_topk_indices = routing_output
             else:
                 probs, routing_map = routing_output
 
@@ -3092,7 +3390,7 @@ class TopKRouter(Router):
         scores_for_aux_loss = None
         aux_topk_indices = None
         aux_topk_plus_one_indices = None
-        should_track_router_metrics = self.layer_number is not None
+        should_track_router_metrics = self.layer_number is not None and self.qb_force_mode is None
         if should_apply_aux_loss or should_track_router_metrics:
             if self.use_separate_weighter and split_selection_scores is not None:
                 routing_map_for_aux_loss = attempted_routing_map
@@ -3103,6 +3401,14 @@ class TopKRouter(Router):
                     scores_for_aux_loss = scores_for_aux_loss * valid_mask
                 aux_topk_indices = selection_topk_indices
                 aux_topk_plus_one_indices = selection_topk_plus_one_indices
+            elif share_lb_topk:
+                routing_map_for_aux_loss = attempted_routing_map
+                scores_for_aux_loss = normalized_scores_for_aux_loss(
+                    logits, self.score_function, shared_dense_scores
+                )
+                if should_return_top_indices:
+                    aux_topk_indices = dispatch_topk_indices
+                    aux_topk_plus_one_indices = shared_topk_plus_one_indices
             else:
                 aux_logits = (
                     logits_for_load_balance
@@ -3160,6 +3466,17 @@ class TopKRouter(Router):
                 margin_routing_map=(
                     routing_map_for_aux_loss if self.qc_routing_bias is not None else None
                 ),
+                dispatch_topk_indices=dispatch_topk_indices,
+                shared_lb_topk=(
+                    (dispatch_topk_indices, shared_topk_plus_one_indices)
+                    if share_lb_topk
+                    else None
+                ),
+                lb_routing_map=(
+                    routing_map_for_aux_loss
+                    if should_apply_aux_loss and padding_mask is None
+                    else None
+                ),
             )
 
         # Apply each aux loss type and attach aux loss autograd function to probs
@@ -3206,6 +3523,9 @@ class TopKRouter(Router):
         # Optionally apply expert bias
         self._apply_expert_bias(routing_map, padding_mask=padding_mask)
 
+        # The delta_b margins are only for this call's loss; do not keep them (e.g. in eval).
+        self._quantile_correction_margin_cache = None
+        self._lb_tokens_per_expert_cache = None
         return probs, dispatch_routing_map
 
     def reset_global_aux_loss_tracker(self):
@@ -3213,6 +3533,11 @@ class TopKRouter(Router):
         if self.global_tokens_per_expert is not None:
             self.global_tokens_per_expert.zero_()
             self.ga_steps.zero_()
+
+    def reset_quantile_correction_microbatch_pool(self):
+        """Empty quantile correction's micro-batch pool (after every step)."""
+        if self.qc_microbatch_pool is not None:
+            self.qc_microbatch_pool.reset()
 
     def forward(self, input: torch.Tensor, padding_mask: Optional[torch.Tensor] = None):
         """

@@ -164,6 +164,9 @@ def should_delete_previous_checkpoint(
     if getattr(args, 'save_pre_decay', False) and previous_iteration == pre_decay_iteration:
         return False
 
+    if previous_iteration == getattr(args, 'save_keep_iter', None):
+        return False
+
     if getattr(args, 'save_only_latest', False):
         return True
 

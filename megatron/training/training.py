@@ -260,7 +260,7 @@ from megatron.core.num_microbatches_calculator import (
 )
 from megatron.core.pipeline_parallel import get_forward_backward_func
 
-from . import ft_integration, one_logger_utils
+from . import ft_integration, one_logger_utils, qb_force
 from .activation_logging import (
     disable_activation_logging,
     disable_tokens_per_expert_logging,
@@ -1195,6 +1195,7 @@ def pretrain(
             build_train_valid_test_data_iterators(train_valid_test_dataset_provider)
         )
     timers('train/valid/test-data-iterators-setup').stop()
+    qb_force.setup(train_valid_test_dataset_provider)
     print_datetime('after dataloaders are built')
     app_metrics['app_build_dataiters_finish_time'] = one_logger_utils.get_timestamp_in_ms()
 
@@ -1265,6 +1266,14 @@ def pretrain(
 
         iteration = args.iteration
 
+    if args.qb_force_sweep_batches:
+        if args.qb_force_sweep_per_layer:
+            qb_force.run_iqb_sweep(model, forward_step_func, model_cfg)
+        else:
+            qb_force.run_sweep(model, forward_step_func, model_cfg)
+        args.do_valid = False
+        args.do_test = False
+
     if args.do_valid:
         prefix = f'iteration {iteration} on validation set'
         if args.perform_rl_step:
@@ -1287,6 +1296,7 @@ def pretrain(
                 training_model=rl_training_model,
             )
         else:
+            qb_force.force_before_eval(model, forward_step_func, model_cfg, iteration)
             evaluate_and_print_results(
                 prefix, forward_step_func,
                 valid_data_iterator, model,
@@ -3276,6 +3286,7 @@ def checkpoint_and_decide_exit(
     if args.save and (
         (args.save_interval and iteration % args.save_interval == 0)
         or should_save_pre_decay_checkpoint(args, iteration)
+        or iteration == getattr(args, 'save_keep_iter', None)
     ):
         save_checkpoint_and_time(
             iteration,
@@ -3844,6 +3855,7 @@ def train(
             num_zeros_in_grad = 0
             max_attention_logit = None
         else:
+            qb_force.force_training_step(model, forward_step_func, config, iteration + 1)
             ft_integration.on_training_step_start()
             (
                 loss_dict,
@@ -3858,6 +3870,7 @@ def train(
                 forward_step_func, train_data_iterator, model, optimizer, opt_param_scheduler, config, forward_backward_func, iteration=iteration
             )
             ft_integration.on_training_step_end()
+            qb_force.dump_beta(model, iteration + 1)
             if _maybe_raise_workload_exception is not None and iteration != start_iteration:
                 _maybe_raise_workload_exception()
             # Fault delay timing can start at the end of iteration N. Self-firing faults
@@ -4029,6 +4042,7 @@ def train(
                     training_model=rl_training_model,
                 )
             else:
+                qb_force.force_before_eval(model, forward_step_func, config, iteration)
                 evaluate_and_print_results(prefix, forward_step_func,
                                        valid_data_iterator, model,
                                        iteration, process_non_loss_data_func,

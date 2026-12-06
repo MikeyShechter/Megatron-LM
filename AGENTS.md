@@ -20,7 +20,7 @@ Treat the repository as an active experiment workspace.
 
 - Runs target an offline GPU node.
 - The container used by `run_megatron.sh` is:
-  `/e/project1/laionize/shechter1/containers/megatron-lm-dev.sif`.
+  `/e/data1/mmlaion/shechter1/containers/megatron-lm-dev.sif`.
 - The main entry point for training runs is:
   `run_megatron.sh`.
 
@@ -47,7 +47,7 @@ Relevant arguments:
 
 - The paper ("Direct Load Balancing", NeurIPS 2026 template) is an Overleaf
   project synced through git, cloned at
-  `/e/project1/laionize/shechter1/repos/69e605251838c6ba1aa83140`.
+  `/e/data1/mmlaion/shechter1/repos/69e605251838c6ba1aa83140`.
 - Entry point: `main.tex`. Sections are in `sections/`, tables in `tables/`,
   macros in `macros.tex`, bibliography in `bib.bib`. `neurips_2026.tex` is the
   NeurIPS template sample and is not included by `main.tex`.
