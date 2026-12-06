@@ -40,7 +40,7 @@ DCLM_CORE_TASK_LOSS_TASKS = [
 ]
 
 
-DEFAULT_TASK_LOSS_DATA_DIR = "/e/project1/laionize/shechter1/core_megatron_datasets"
+DEFAULT_TASK_LOSS_DATA_DIR = "/e/data1/mmlaion/shechter1/core_megatron_datasets"
 
 
 @dataclass(frozen=True)

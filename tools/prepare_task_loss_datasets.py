@@ -43,8 +43,8 @@ TASK_DATASET_CACHE_DIRS = {
 }
 
 
-DEFAULT_OUTPUT_DIR = Path("/e/project1/laionize/shechter1/core_megatron_datasets")
-DEFAULT_WRITABLE_HF_HOME = Path("/e/project1/laionize/shechter1/.cache/huggingface")
+DEFAULT_OUTPUT_DIR = Path("/e/data1/mmlaion/shechter1/core_megatron_datasets")
+DEFAULT_WRITABLE_HF_HOME = Path("/e/data1/mmlaion/shechter1/.cache/huggingface")
 DEFAULT_TOKENIZER = "EleutherAI/gpt-neox-20b"
 
 

@@ -1,4 +1,4 @@
-#!/e/project1/laionize/shechter1/miniforge3/envs/megatron-submit/bin/python
+#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
 """Query runsdb, the local mirror of the megatron-moe wandb project. Output is compact and capped (-n).
 
   q.py status                                 data location, last sync, counts

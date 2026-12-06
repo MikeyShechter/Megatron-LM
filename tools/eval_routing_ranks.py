@@ -1,4 +1,4 @@
-#!/e/project1/laionize/shechter1/miniforge3/envs/megatron-submit/bin/python
+#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
 """Evaluate a trained split-router run with tokens routed to lower router ranks, and read its LM STE signal.
 
   eval_routing_ranks.py submit <run dir> [--ranks "1,3 3,4"] [--iters 20] [--signal S]   write a spec, sbatch it

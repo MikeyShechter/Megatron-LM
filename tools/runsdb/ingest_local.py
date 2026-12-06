@@ -1,4 +1,4 @@
-#!/e/project1/laionize/shechter1/miniforge3/envs/megatron-submit/bin/python
+#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
 """Ingest runs straight from local run dirs (offline wandb files) into runsdb. No network needed.
 
   tools/runsdb/ingest_local.py /e/data1/mmlaion/shechter1/checkpoints/megatron/<sweep_dir> [more dirs]

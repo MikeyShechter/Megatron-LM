@@ -1,4 +1,4 @@
-#!/e/project1/laionize/shechter1/miniforge3/envs/megatron-submit/bin/python
+#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
 """Status of queued, running and recently finished training runs. Read-only: never submits, cancels or syncs.
 
   monitor_runs.py            the user's queued/running jobs, plus every run dir of the experiment sets that are

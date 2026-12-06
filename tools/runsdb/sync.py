@@ -1,4 +1,4 @@
-#!/e/project1/laionize/shechter1/miniforge3/envs/megatron-submit/bin/python
+#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
 """Mirror the megatron-moe wandb project into runsdb. Run on the login node (needs internet).
 
 Lists all runs (~20 s; rewrites every meta/<run_id>.json), downloads the full history of new or
@@ -45,6 +45,17 @@ def run_meta(run):
     }
 
 
+def scan_history_windows(run, page=1000):
+    """Every history row, one query per window of `page` steps. wandb's scan_history ends at the first
+    window without rows, so a run whose history starts late (one resumed from a checkpoint, e.g. at
+    step 5901) would come back empty."""
+    last = run.lastHistoryStep
+    rows = []
+    for lo in range(0, last + 1, page):
+        rows.extend(run.scan_history(page_size=page, min_step=lo, max_step=min(lo + page, last + 1)))
+    return rows
+
+
 def fetch_history(run):
     """Full history -> raw/<run_id>.parquet, from wandb's parquet export (or a paginated scan if the
     export is not ready yet, e.g. for a just-synced run)."""
@@ -57,7 +68,7 @@ def fetch_history(run):
             table = pa.concat_tables([pq.read_table(p) for p in parts], promote_options="default")
             source = "export"
         except Exception:
-            df = pd.DataFrame(list(run.scan_history(page_size=1000)))
+            df = pd.DataFrame(scan_history_windows(run))
             table = pa.Table.from_pandas(df.apply(pd.to_numeric, errors="coerce"), preserve_index=False)
             source = "scan"
     finally:

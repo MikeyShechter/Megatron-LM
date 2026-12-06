@@ -1,4 +1,4 @@
-#!/e/project1/laionize/shechter1/miniforge3/envs/megatron-submit/bin/python
+#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
 """Rebuild the derived tables from raw/ and meta/ (sync.py and ingest_local.py call this at the end).
 
   runs.parquet     one row per run: identity, config keys that differ between runs, summary metrics
