@@ -20,6 +20,7 @@ export PYTHONPATH=$CB_REPO${PYTHONPATH:+:$PYTHONPATH}
 export PIP_CONSTRAINT=""                         # same as docker/Dockerfile.ci.dev
 export PIP_BREAK_SYSTEM_PACKAGES=1
 export PIP_DISABLE_PIP_VERSION_CHECK=1
+export PIP_ROOT_USER_ACTION=ignore             # jobs run as root in the container
 
 cb_marker=$PYTHONUSERBASE/.installed-$(md5sum clusterbot/requirements.txt | cut -c1-12)
 if [[ ! -f $cb_marker ]]; then
@@ -39,13 +40,14 @@ if [[ ! -f $cb_marker ]]; then
   fi
 fi
 
-# ── Caches (shared, persist across continuations) and temp files (per node, RAM) ─────────────────
+# ── Caches (shared, persist across continuations) and temp files (per node, local disk) ──────────
 export HF_HOME=$CB_DIR/hf
 export XDG_CACHE_HOME=$CB_DIR/cache
 export WANDB_MODE=offline
 export WANDB_CACHE_DIR=$CB_DIR/cache/wandb
 export WANDB_CONFIG_DIR=$CB_DIR/config/wandb
-export TMPDIR=/dev/shm/cb-${SLURM_JOB_ID:-$$}-$CB_NODE
+# Not /dev/shm: it is mounted noexec in the container, and Triton loads compiled .so files from its cache.
+export TMPDIR=/tmp/cb-${SLURM_JOB_ID:-$$}-$CB_NODE
 export TRITON_CACHE_DIR=$TMPDIR/triton
 export TORCHINDUCTOR_CACHE_DIR=$TMPDIR/torchinductor
 mkdir -p "$TMPDIR" "$TRITON_CACHE_DIR" "$TORCHINDUCTOR_CACHE_DIR"

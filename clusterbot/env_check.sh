@@ -6,6 +6,8 @@
 # Slack (the second form tests multi-node):
 #   run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h -- bash clusterbot/env_check.sh
 #   run https://github.com/MikeyShechter/Megatron-LM.git main 16g 1h distributed -- bash clusterbot/env_check.sh
+# With the "checkpoint" option it also tests ClusterBot's continuation: the first attempt writes a
+# checkpoint manifest and exits 75, and the second attempt (CLUSTERBOT_RESUME=1) reports what it finds.
 #
 # Node 0 prints the full report; the other nodes join the setup, NCCL and Megatron steps.
 # Never prints token values, and never lists $HOME or shared storage (jobs run under a lab account).
@@ -13,6 +15,19 @@
 NODE=${SLURM_NODEID:-0}
 sec() { echo; echo "===== $* ====="; }
 t_start=$(date +%s)
+
+if [[ ${CLUSTERBOT_RESUME:-} == 1 ]]; then
+  if [[ $NODE == 0 ]]; then
+    sec "continuation attempt (CLUSTERBOT_RESUME=1)"
+    echo "now: job ${SLURM_JOB_ID:-?} on ${SLURM_CLUSTER_NAME:-?} $(hostname) $(date -Is)"
+    echo "before: $(cat .cb/continuation_marker 2>/dev/null || echo 'marker from attempt 1 MISSING')"
+    printenv | grep -E '^CLUSTERBOT_' | sort
+    echo "manifest: $(cat "${CLUSTERBOT_CHECKPOINT_DIR:-/checkpoint}/checkpoint.json" 2>/dev/null || echo MISSING)"
+    ls -la "${CLUSTERBOT_CHECKPOINT_DIR:-/checkpoint}"
+    echo "packages from attempt 1 still installed: $(ls .cb/pyuser/.installed-* 2>/dev/null || echo no)"
+  fi
+  exit 0
+fi
 
 if [[ $NODE == 0 ]]; then
   sec "1. job"
@@ -31,10 +46,11 @@ if [[ $NODE == 0 ]]; then
   ls /sys/class/infiniband 2>/dev/null | tr '\n' ' ' | sed 's/^/InfiniBand devices: /'; echo
 
   sec "3. mounts, writability, disk speed"
-  for d in /work /checkpoint /tmp /dev/shm; do
-    findmnt -T "$d" -no TARGET,FSTYPE,SIZE,AVAIL 2>/dev/null | sed "s|^|$d -> |" || echo "$d: findmnt failed"
+  for d in /work /checkpoint /tmp /dev/shm ${TMPDIR:+"$TMPDIR"}; do
+    m=$(findmnt -T "$d" -no TARGET,FSTYPE,SIZE,AVAIL,OPTIONS 2>/dev/null | head -1)
+    echo "$d -> $(echo "$m" | awk '{print $1, $2, $3, "avail", $4}') $(echo "$m" | grep -qw noexec && echo NOEXEC)"
   done
-  for d in /work /checkpoint /tmp /dev/shm "$HOME"; do
+  for d in /work /checkpoint /tmp /dev/shm ${TMPDIR:+"$TMPDIR"} "$HOME"; do
     f="$d/.cb_write_test_$$"
     if [[ -d $d ]] && touch "$f" 2>/dev/null; then rm -f "$f"; echo "$d: writable"; else echo "$d: NOT writable or missing"; fi
   done
@@ -129,4 +145,17 @@ EOF
   rm -rf "$CB_DIR/data"
   echo
   echo "===== done in $(( $(date +%s) - t_start )) s ====="
+fi
+
+# With the "checkpoint" option: hand over to a second attempt to test continuation.
+if [[ -n ${CLUSTERBOT_CHECKPOINT_DIR:-} ]]; then
+  if [[ $NODE == 0 ]]; then
+    sec "11. continuation test: manifest written, exiting 75"
+    echo "attempt 1: job ${SLURM_JOB_ID:-?} on ${SLURM_CLUSTER_NAME:-?} $(hostname) $(date -Is)" > .cb/continuation_marker
+    echo 1 > "$CLUSTERBOT_CHECKPOINT_DIR/progress.txt"
+    echo '{"path": "progress.txt", "progress": 1}' > "$CLUSTERBOT_CHECKPOINT_DIR/checkpoint.json.tmp"
+    mv "$CLUSTERBOT_CHECKPOINT_DIR/checkpoint.json.tmp" "$CLUSTERBOT_CHECKPOINT_DIR/checkpoint.json"
+    cat "$CLUSTERBOT_CHECKPOINT_DIR/checkpoint.json"
+  fi
+  exit 75
 fi
