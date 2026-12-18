@@ -4,10 +4,10 @@
 # Works for one GPU or several nodes; with several nodes ClusterBot runs it once per node.
 #
 # Slack (the second form tests multi-node):
-#   run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h -- bash clusterbot/env_check.sh
-#   run https://github.com/MikeyShechter/Megatron-LM.git main 16g 1h distributed -- bash clusterbot/env_check.sh
+#   run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh
+#   run https://github.com/MikeyShechter/Megatron-LM.git main 16g 1h distributed gpu-model B200 cpus 32 mem 256G -- bash clusterbot/env_check.sh
 # To also test ClusterBot's continuation, add the "checkpoint" option AND the argument "continuation":
-#   run ... main 1g 1h checkpoint -- bash clusterbot/env_check.sh continuation
+#   run ... main 1g 1h checkpoint gpu-model B200 -- bash clusterbot/env_check.sh continuation
 # The first attempt then writes a checkpoint manifest and exits 75; the second (CLUSTERBOT_RESUME=1) reports.
 # (CLUSTERBOT_CHECKPOINT_DIR is set with or without "checkpoint", so the script can't tell by itself.)
 # Logs of the Megatron runs: outputs/env_check/ (ClusterBot can send them; it refuses files under .cb/).
