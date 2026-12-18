@@ -46,8 +46,15 @@ Clusters and GPUs (no way to choose a cluster in a request; a new request can la
 - Up to 32 GPUs on 4 nodes per Git run. 16 GPUs = 4x4 on GB200/GB300, 2x8 elsewhere; ClusterBot picks the split.
   Multi-node needs the word `distributed` in the `run` line (e.g. `16g 6h distributed -- ...`). ClusterBot then
   runs the same command once per node via srun; `clusterbot/launch.sh` starts torchrun for that node's GPUs and
-  joins the first node. `scontrol` inside the container: unverified (launch.sh falls back to parsing
-  `SLURM_JOB_NODELIST`). Interconnect between nodes unverified: test with a 16g env check before relying on it.
+  joins the first node (no `scontrol` in the container: it parses `SLURM_JOB_NODELIST`). If one node's command
+  exits non-zero, Slurm cancels the whole step (once after ~15 min), so every node must reach the same exit.
+- Multi-node verified 2026-12-18 (request b3e64cc7b271, hel = `nb-hel-cs-001`, 2 x 8 H100): NCCL over 8 x 400G
+  InfiniBand with SHARP; 1 GB all-reduce 321 GB/s busbw over 16 GPUs vs 362 GB/s inside one node. NCCL prints
+  harmless `ibv_query_port_speed ... errno 93` warnings there.
+- Cluster-side failures seen (not ours, report to the user; never ask ClusterBot to repair): hel node
+  pool0-00279 could not build the image (Permission denied in enroot, request e2fb8efd7e24); the GB300 cluster
+  (nodes nvl72d*) got HTTP 401 pulling the image from nvcr.io on all 4 nodes (request 4513df0c876d). If a run
+  dies in "pyxis: failed to import docker image", resubmit with another `gpu-model` (B200 has worked).
 
 Time
 - Up to 4 h without `checkpoint` goes to `batch`. Longer goes to `batch_long`, at most 7 days per allocation. With
@@ -78,8 +85,9 @@ Container and files
   `/tmp` is the node's local disk (28 TB). `/dev/shm` (2 TB) is NOEXEC: never put Triton/inductor caches there.
   ClusterBot sets `TMPDIR=/run/clusterbot-cache`. No `scontrol` or `srun` inside the container. All SLURM_* vars
   are set (`SLURM_NODEID`, `SLURM_NNODES`, `SLURM_JOB_NODELIST`, `SLURM_GPUS_ON_NODE`, `SLURM_CLUSTER_NAME`, ...).
-  Without `checkpoint` no `CLUSTERBOT_*` variable is set. Default resources: 4 CPUs and 32 GB RAM per node, so
-  training jobs need `cpus` and `mem`.
+  `CLUSTERBOT_CHECKPOINT_DIR=/checkpoint` seems to be set even without `checkpoint` (a job can't use it to tell
+  whether continuation is on: pass that as an argument). Default resources: 4 CPUs and 32 GB RAM per node, so
+  training jobs need `cpus` and `mem`. On hel `/work` is virtiofs (7 PB) and `/root` is not writable.
 - Image versions (26.10): Python 3.12.3, torch 2.15.0a0 (CUDA 13.4, cuDNN 9.27, NCCL 2.32.3), Transformer Engine
   2.20.2, apex, flash_attn 2.8.3, triton 3.8, numpy 2.1, wandb 0.30, huggingface_hub 1.33, datasets 4.7,
   nvidia_resiliency_ext 0.7, pybind11, gcc 13, ninja. Missing: emerging_optimizers (Muon), transformers,
@@ -91,6 +99,8 @@ Container and files
 - Files stay on the cluster under `<fast-root>/.clusterbot/<request-id>/` (repo in `source/`, stdout in
   `interactive-N.out`), no expiry or size cap from ClusterBot. Via Slack: 8000 chars inline, 4 MB per attachment,
   staged files up to 256 MB. Checkpoints must go out through HF.
+- ClusterBot only sends files at non-hidden paths: "Send outputs/env_check/smoke_straight_node1.log for request
+  <ID>" works for `outputs/...`, but it refuses anything under `.cb/`. Jobs write logs to `outputs/` (`$CB_OUT`).
 - Internet from compute nodes: PyPI, GitHub, Hugging Face, api.wandb.ai and download.pytorch.org all reachable
   (svg-1). HF download: 1 GiB DCLM shard in 7 s (141 MiB/s, single file).
 
@@ -139,9 +149,12 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
 - Default host memory is 32G. For 8-GPU jobs add `cpus 32 mem 256G`.
 - If unsure of the syntax, send `help` first.
 - Commands available now:
-  - Environment check (first run on a new cluster; the second form tests multi-node):
+  - Environment check (first run on a new cluster; the second form tests multi-node, the third continuation):
     `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h -- bash clusterbot/env_check.sh`
-    `run https://github.com/MikeyShechter/Megatron-LM.git main 16g 1h distributed -- bash clusterbot/env_check.sh`
+    `run https://github.com/MikeyShechter/Megatron-LM.git main 16g 1h distributed cpus 32 mem 256G -- bash clusterbot/env_check.sh`
+    `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h checkpoint -- bash clusterbot/env_check.sh continuation`
+    Continuation verified 2026-12-18 (request d99f6fbe6001): attempt 2 started ~1.5 min after attempt 1 exited 75,
+    on the same node, with `CLUSTERBOT_ATTEMPT=2`, `CLUSTERBOT_RESUME=1`, and `/work` and `/checkpoint` intact.
   - Megatron training: not set up yet. It depends on the env check's answers (Python/PyTorch/TE versions in the
     image, internet access, user and mounts), plus getting the DCLM data there (downloaded per request) and the
     outputs (final checkpoint, logs, offline wandb) back through HF.
