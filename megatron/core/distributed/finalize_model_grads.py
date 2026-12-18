@@ -495,21 +495,28 @@ def _update_router_qb_beta(
 
 
 def _update_router_qc_routing_bias(model: List[torch.nn.Module]):
-    """QC + QB (`quantile_correction_qb_routing`): the next step routes with this step's
-    quantile-correction delta_b, taken like EQB over the whole global batch: the step's
-    microbatches pooled, over QC's load-balancing group (every rank with `moe_use_global_lb`).
-    With one microbatch per step that is exactly the forward's own delta_b, so it is reused."""
+    """QC + QB (`quantile_correction_qb_routing`): QB's bias update. Each buffer entry holds the
+    biased scores a micro-batch was routed with and its actual top-k, so delta_b, taken like EQB
+    over the whole global batch (the step's microbatches pooled, over QC's load-balancing group:
+    every rank with `moe_use_global_lb`), is the shift still missing. It is added to the bias,
+    which is then centered. The forward's own delta_b is reused when it was measured that way
+    (QC counting post-bias, one microbatch per step); otherwise the entry's delta_b is None and
+    it is computed here. (Before 2026-12-09 the bias was replaced by delta_b of the router's own,
+    unbiased scores, a bug; see `quantile_correction_qb_routing`.)"""
     for model_chunk in model:
         for module in get_attr_wrapped_model(model_chunk, 'modules')():
             buffer = getattr(module, 'qc_routing_buffer', None)
             if not buffer or not module.training:
                 continue
-            if len(buffer) == 1:
-                new_bias = buffer[0][2]
+            if len(buffer) == 1 and buffer[0][2] is not None:
+                delta_b = buffer[0][2]
             else:
                 scores = torch.cat([entry[0] for entry in buffer], dim=0)
                 routing_map = torch.cat([entry[1] for entry in buffer], dim=0)
-                new_bias = module.quantile_correction_delta_b(scores, routing_map)[-1]
+                delta_b = module.quantile_correction_delta_b(scores, routing_map)[-1]
+            # Top-k ignores a shift common to all experts, so centering changes no routing.
+            new_bias = module.qc_routing_bias + delta_b
+            new_bias = new_bias - new_bias.mean()
             module.save_bias_update_metrics(module.qc_routing_bias, new_bias)
             module.qc_routing_bias.copy_(new_bias)
 

@@ -2828,7 +2828,10 @@ def training_log(
         moe_router_load_balancing_types = args.moe_router_load_balancing_type
         if isinstance(moe_router_load_balancing_types, str):
             moe_router_load_balancing_types = [moe_router_load_balancing_types]
-        if "aux_loss" in moe_router_load_balancing_types:
+        if (
+            "aux_loss" in moe_router_load_balancing_types
+            or getattr(args, "moe_additional_aux_loss_coeff", 0.0) > 0
+        ):
             track_names.append("load_balancing_loss")
         for load_balancing_type in (
             "fsq",

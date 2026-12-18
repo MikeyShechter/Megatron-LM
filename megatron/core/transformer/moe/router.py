@@ -46,6 +46,7 @@ from megatron.core.transformer.moe.moe_utils import (
     save_scalar_sums_to_router_metrics_tracker,
     scalar_constant,
     router_gating_linear,
+    router_gating_linear_lb_split,
     save_to_aux_losses_tracker,
     save_to_metagrad_losses_tracker,
     save_to_router_metrics_tracker,
@@ -223,14 +224,18 @@ class Router(ABC, MegatronModule):
             )
         return input + residual
 
-    def gating(self, input: torch.Tensor):
+    def gating(self, input: torch.Tensor, load_balance_copy: bool = False):
         """Forward pass of the router gate.
 
         Args:
             input (torch.Tensor): Input tensor.
+            load_balance_copy (bool): Also return a copy of the logits for the load-balancing
+                losses, whose gradient reaches the router weights but not `input`
+                (`moe_load_balance_detach_router_input`).
 
         Returns:
-            torch.Tensor: Logits tensor.
+            torch.Tensor: Logits tensor, or (logits, the load-balancing copy) with
+                `load_balance_copy`.
         """
         if self.weight.device.type == 'cpu':
             # move weights to GPU
@@ -245,6 +250,8 @@ class Router(ABC, MegatronModule):
         elif self.config.moe_router_dtype == 'fp64':
             router_dtype = torch.float64
         input = self._apply_extra_computation(input)
+        if load_balance_copy:
+            return router_gating_linear_lb_split(input, self.weight, self.bias, router_dtype)
         logits = router_gating_linear(input, self.weight, self.bias, router_dtype)
         return logits
 
@@ -424,7 +431,11 @@ class TopKRouter(Router):
         # Quantile balancing replaces the aux loss with a per-expert bias `qb_beta`.
         # `qb_beta_accum`/`qb_beta_count` collect microbatch quantiles for the global-batch update.
         if self.routing_type == "quantile_balancing":
-            assert not self.is_aux_loss_enabled(), (
+            # `moe_additional_aux_loss_coeff` asks for an aux loss on top of quantile balancing.
+            assert (
+                getattr(self.config, "moe_additional_aux_loss_coeff", 0.0) > 0
+                or not self.is_aux_loss_enabled()
+            ), (
                 "Quantile balancing handles load balance via the bias update; "
                 "aux losses must be disabled (set moe_aux_loss_coeff to 0)."
             )
@@ -472,9 +483,10 @@ class TopKRouter(Router):
             and not self.use_separate_weighter
         )
 
-        # QC + QB (`quantile_correction_qb_routing`): the bias the router routes with, i.e. the last
-        # step's delta_b. The buffer keeps each training forward's (margin scores, router's own
-        # routing map, delta_b) until finalize takes the step's delta_b from them.
+        # QC + QB (`quantile_correction_qb_routing`): the bias the router routes with. Finalize adds
+        # each step's delta_b of the biased scores to it (QB's update). The buffer keeps each
+        # training forward's (biased margin scores, actual routing map, delta_b or None) until
+        # finalize takes the step's delta_b from them.
         if getattr(self.config, "quantile_correction_qb_routing", False):
             self.register_buffer(
                 'qc_routing_bias',
@@ -530,6 +542,10 @@ class TopKRouter(Router):
         # summed the loss's tokens per expert over the load-balancing group. With the micro-batch
         # pool: the pool's mean tokens per expert per micro-batch.
         self._lb_tokens_per_expert_cache = None
+        # `moe_load_balance_detach_router_input`: this forward's copy of the router logits for the
+        # load-balancing losses (its gradient trains the router but stops at the router input).
+        # None otherwise, and outside a training forward.
+        self._detached_input_logits_for_load_balance = None
         # `quantile_correction_microbatch_pool`: quantile correction's running pool over the
         # micro-batches of the current step, emptied after every step
         # (`reset_quantile_correction_microbatch_pool`).
@@ -750,7 +766,7 @@ class TopKRouter(Router):
 
     def qc_qb_routing(self, logits: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """QC + QB routing (`quantile_correction_qb_routing`): each token's top-k of the scores QC
-        takes its margins on plus `qc_routing_bias`, the previous step's delta_b. The combine
+        takes its margins on plus `qc_routing_bias`, the quantile-balancing bias. The combine
         weights are the unbiased ones, as with quantile balancing."""
         with torch.no_grad():
             if getattr(self.config, "quantile_correction_post_margin", False):
@@ -768,6 +784,14 @@ class TopKRouter(Router):
             score_function=self.score_function,
             fused=self.config.moe_router_fusion,
             precomputed_indices=indices,
+        )
+
+    def _qc_qb_counts_post_bias(self) -> bool:
+        """QC + QB routing whose QC counts the actual, biased selection
+        (`moe_load_balance_bias_counting` "post_bias")."""
+        return (
+            self.qc_routing_bias is not None
+            and getattr(self.config, "moe_load_balance_bias_counting", "default") == "post_bias"
         )
 
     def _qb_select_and_record(self, scores: torch.Tensor, update_beta: bool) -> torch.Tensor:
@@ -865,7 +889,8 @@ class TopKRouter(Router):
 
     def get_aux_loss_coeff(self, aux_loss_type: str) -> float:
         """Return the aux loss coeff for the given auxiliary loss type.
-        If the auxiliary loss type is not found, return 0.0.
+        If the auxiliary loss type is not found, return 0.0, except for "aux_loss", which then
+        returns `moe_additional_aux_loss_coeff` (0.0 unless set).
         """
         if isinstance(self.routing_type, str):
             if self.routing_type == aux_loss_type:
@@ -875,7 +900,10 @@ class TopKRouter(Router):
                 idx = self.routing_type.index(aux_loss_type)
                 return self.config.moe_aux_loss_coeff[idx]
             except ValueError:
-                return 0.0
+                pass
+        if aux_loss_type == "aux_loss":
+            # The aux loss on top of another load-balancing type (e.g. quantile balancing + aux).
+            return getattr(self.config, "moe_additional_aux_loss_coeff", 0.0)
         return 0.0
 
     def has_aux_loss_type(self, aux_loss_type: str) -> bool:
@@ -1164,6 +1192,12 @@ class TopKRouter(Router):
             ),
             quantile_correction_window_scale=getattr(
                 self.config, "quantile_correction_window_scale", 1.0
+            ),
+            quantile_correction_window_all_biases=getattr(
+                self.config, "quantile_correction_window_all_biases", False
+            ),
+            quantile_correction_diff_from_biased=getattr(
+                self.config, "quantile_correction_diff_from_biased", False
             ),
             # Without a padding mask every row of the routing map selects top-k experts.
             all_tokens_valid=padding_mask is None,
@@ -1468,13 +1502,20 @@ class TopKRouter(Router):
         return torch.zeros_like(logits).scatter(1, indices, selected_probs)
 
     def _selection_bias_for_margin(self, detached: bool):
-        """Bias added to scores for top-k selection (learnable or DeepSeek), or None."""
+        """Bias added to scores for top-k selection (learnable or DeepSeek), or None.
+
+        With `moe_load_balance_bias_counting` "pre_bias", DeepSeek's bias is left out, so QC takes
+        its margins on the router's own scores."""
         bias = None
         if not self._learnable_bias_affects_expert_weights():
             bias = self._get_learnable_routing_bias()
         if bias is not None:
             bias = bias.detach() if detached else bias
-        elif self.enable_expert_bias and self.expert_bias is not None:
+        elif (
+            self.enable_expert_bias
+            and self.expert_bias is not None
+            and getattr(self.config, "moe_load_balance_bias_counting", "default") != "pre_bias"
+        ):
             bias = self.expert_bias.float()
         if self.init_selection_bias is not None:
             bias = (
@@ -1517,6 +1558,14 @@ class TopKRouter(Router):
         """The normalized scores the post-activation STE gradient enters at. With a selection
         bias the load is decided by the biased selection scores, so it enters at their softmax."""
         if biased:
+            if self._qc_qb_counts_post_bias() and getattr(
+                self.config, "quantile_correction_post_margin", False
+            ):
+                # QC + QB counting post-bias on the normalized scores: the margin input is already
+                # those scores plus the routing bias, and the gradient enters at the scores.
+                if padding_mask is not None:
+                    return margin_input * (~padding_mask).unsqueeze(-1)
+                return margin_input
             return self._biased_selection_probs(margin_input, padding_mask)
         return scores_for_aux_loss
 
@@ -1532,6 +1581,19 @@ class TopKRouter(Router):
             if detached:
                 scores = scores.detach()
             return scores - self.qb_beta, True
+
+        if self._qc_qb_counts_post_bias():
+            # QC + QB counting post-bias: the scores the batch was routed with, as in
+            # `qc_qb_routing` (the logits, or the normalized scores with the post margin).
+            if getattr(self.config, "quantile_correction_post_margin", False):
+                _, scores = compute_routing_scores_for_aux_loss(
+                    logits, self.topk, self.score_function
+                )
+            else:
+                scores = logits.float()
+            if detached:
+                scores = scores.detach()
+            return scores + self.qc_routing_bias, True
 
         bias = self._selection_bias_for_margin(detached)
         selection_score_function = (
@@ -2206,10 +2268,23 @@ class TopKRouter(Router):
                     margin_routing_map,
                 )
             if self.qc_routing_bias is not None and self.training and grad_enabled:
-                # QC + QB: finalize takes the next routing bias from the step's pooled batch.
-                self.qc_routing_buffer.append(
-                    (margin_input.detach(), margin_routing_map, quantile_delta_bias)
-                )
+                # QC + QB: finalize adds the step's delta_b of the biased scores, pooled over the
+                # step's micro-batches, to the routing bias (QB's update).
+                if self._qc_qb_counts_post_bias():
+                    # QC's delta_b above was measured on the biased scores and the actual top-k.
+                    self.qc_routing_buffer.append(
+                        (margin_input.detach(), margin_routing_map, quantile_delta_bias)
+                    )
+                else:
+                    # QC's delta_b above counted the router's own top-k, so finalize measures the
+                    # biased one from these.
+                    self.qc_routing_buffer.append(
+                        (
+                            margin_input.detach() + self.qc_routing_bias,
+                            attempted_routing_map,
+                            None,
+                        )
+                    )
             if not self.training:
                 hard_assignment = quantile_margin > 0.0
                 corrected_assignment = (
@@ -2981,6 +3056,12 @@ class TopKRouter(Router):
         if not learnable_bias_affects_weights and not self._uses_bias_adder():
             logits_for_load_balance = logits
             logits_for_lm_ste = logits
+            if self._detached_input_logits_for_load_balance is not None:
+                # `moe_load_balance_detach_router_input`: the load-balancing losses take the copy
+                # of the logits whose gradient trains the router but stops at the router input.
+                logits_for_load_balance = self._detached_input_logits_for_load_balance.view(
+                    -1, self.config.num_moe_experts
+                )
 
         # Selection-only learnable biases use p + b for top-k while keeping the expert
         # weights unbiased. Weight-bias variants were already added to logits above.
@@ -3055,6 +3136,7 @@ class TopKRouter(Router):
             and self.config.moe_expert_capacity_factor is None
             and not learnable_bias_affects_weights
             and not self._uses_bias_adder()
+            and self._detached_input_logits_for_load_balance is None
             and (should_apply_aux_loss or self.layer_number is not None)
         )
         shared_topk_plus_one_indices = None
@@ -3412,7 +3494,9 @@ class TopKRouter(Router):
             else:
                 aux_logits = (
                     logits_for_load_balance
-                    if learnable_bias_affects_weights or self._uses_bias_adder()
+                    if learnable_bias_affects_weights
+                    or self._uses_bias_adder()
+                    or self._detached_input_logits_for_load_balance is not None
                     else logits
                 )
                 if self.init_selection_bias is not None:
@@ -3462,9 +3546,17 @@ class TopKRouter(Router):
                 weighter_logits=weighter_logits,
                 expert_capacity=expert_capacity,
                 padding_mask=padding_mask,
-                # QC + QB: QC's margins come from the router's own top-k, not the biased dispatch.
+                # QC + QB (unless it counts post-bias), and QC that counts before DeepSeek's bias:
+                # QC's margins come from the router's own top-k, not the biased dispatch.
                 margin_routing_map=(
-                    routing_map_for_aux_loss if self.qc_routing_bias is not None else None
+                    routing_map_for_aux_loss
+                    if (self.qc_routing_bias is not None and not self._qc_qb_counts_post_bias())
+                    or (
+                        self.enable_expert_bias
+                        and getattr(self.config, "moe_load_balance_bias_counting", "default")
+                        == "pre_bias"
+                    )
+                    else None
                 ),
                 dispatch_topk_indices=dispatch_topk_indices,
                 shared_lb_topk=(
@@ -3479,12 +3571,26 @@ class TopKRouter(Router):
                 ),
             )
 
+        # `moe_load_balance_bias_counting` "post_bias": the aux losses (aux, sequence-wise, global)
+        # count the actual, biased selection (DeepSeek's bias or quantile balancing) instead of the
+        # router's own top-k. Their probabilities stay the router's own, unbiased scores.
+        routing_map_for_aux_counts = routing_map_for_aux_loss
+        if (
+            routing_map_for_aux_loss is not None
+            and getattr(self.config, "moe_load_balance_bias_counting", "default") == "post_bias"
+            and (self.enable_expert_bias or self.routing_type == "quantile_balancing")
+            and not self.use_separate_weighter
+        ):
+            routing_map_for_aux_counts = attempted_routing_map
+            if padding_mask is not None:
+                routing_map_for_aux_counts = routing_map_for_aux_counts & ~padding_mask.unsqueeze(-1)
+
         # Apply each aux loss type and attach aux loss autograd function to probs
         if should_apply_aux_loss:
             probs = self._apply_aux_loss(
                 probs,
                 scores_for_aux_loss,
-                routing_map_for_aux_loss,
+                routing_map_for_aux_counts,
                 with_padding_mask=padding_mask is not None,
                 logits=logits_for_load_balance,
             )
@@ -3508,7 +3614,7 @@ class TopKRouter(Router):
             probs = self._apply_seq_aux_loss(
                 probs,
                 scores_for_aux_loss,
-                routing_map_for_aux_loss,
+                routing_map_for_aux_counts,
                 seq_length,
                 bsz,
                 with_padding_mask=padding_mask is not None,
@@ -3516,7 +3622,7 @@ class TopKRouter(Router):
             probs = self._apply_global_aux_loss(
                 probs,
                 scores_for_aux_loss,
-                routing_map_for_aux_loss,
+                routing_map_for_aux_counts,
                 with_padding_mask=padding_mask is not None,
             )
 
@@ -3556,7 +3662,17 @@ class TopKRouter(Router):
         input = self.apply_input_jitter(input)
         if self.use_separate_weighter and not self.config.moe_router_pass_grad_to_input:
             input = input.detach()
-        logits = self.gating(input)
+        self._detached_input_logits_for_load_balance = None
+        if (
+            getattr(self.config, "moe_load_balance_detach_router_input", False)
+            and self.training
+            and torch.is_grad_enabled()
+        ):
+            logits, self._detached_input_logits_for_load_balance = self.gating(
+                input, load_balance_copy=True
+            )
+        else:
+            logits = self.gating(input)
         needs_dense_weighter = self.use_separate_weighter and (
             moe_weighter_routing_eval_enabled()
             or (
@@ -3608,6 +3724,7 @@ class TopKRouter(Router):
             weighter_logits=weighter_logits,
             weighter_input=weighter_input if self.use_separate_weighter else None,
         )
+        self._detached_input_logits_for_load_balance = None
 
         return probs, routing_map
 

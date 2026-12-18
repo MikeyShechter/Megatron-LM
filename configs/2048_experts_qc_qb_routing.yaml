@@ -1,3 +1,7 @@
+# BUG NOTE (2026-12-09): the QC + QB runs made from this config before 2026-12-09 used a buggy QC + QB bias
+# (b = delta_b of the router's own, unbiased scores, not QB's update). Do not use their results; see
+# AGENTS.md, "Known bugs in past runs". The code is fixed: quantile_correction_qb_routing now always uses
+# QB's update, so the description of the bias below is out of date.
 # QC + QB routing (user, 2026-11-10): best QC on the standard every2 router (26-10-18 qc_full_post idx 2, 1s2fnw4q:
 # 3.2104 at λ 0.1), dispatched with the previous training step's δb as a QB-style bias:
 # quantile_correction_qb_routing (added 2026-11-10). Top-k on π + δb_{t−1}, combine weights unbiased; QC's margins,

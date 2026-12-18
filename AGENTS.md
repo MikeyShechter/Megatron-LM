@@ -43,6 +43,16 @@ Relevant arguments:
 - `load_balance_ste_width`
 - `moe_aux_loss_coeff`
 
+Known bugs in past runs (do not use their results):
+
+- QC + QB routing (`quantile_correction_qb_routing`), fixed 2026-12-09. Before that date the routing bias was set
+  to QC's delta_b of the router's own, unbiased scores, which is not QB's bias update (QB takes each token's
+  competitor with its current bias). Every run with this flag that started before 2026-12-09 used the buggy bias:
+  `26-11-10-experts2048_every2_qc_qb_routing` (runs 000–002), `26-12-07-experts2048_every2_bias_split_s1002` run 004
+  and `26-12-07-experts2048_every2_qc_qb_routing_s1002`. Do not use them. Do not bring the old update back as an
+  option either: when code deviates from a method's definition, that is a bug to fix, not a variant to keep
+  (user, 2026-12-09).
+
 ## Paper
 
 - The paper ("Direct Load Balancing", NeurIPS 2026 template) is an Overleaf

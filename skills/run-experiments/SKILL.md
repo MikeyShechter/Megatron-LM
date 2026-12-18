@@ -191,6 +191,11 @@ twice. A run killed by the 8 h limit resumes the same way. Only rerun when the u
   - Measured gain on 16 GPUs: none at E=768, about 1% of the iteration at E=2048.
   - It has no effect with a selection bias (DeepSeek, QB, QC + QB), the split router, router replay, groups, a
     padding mask or token dropping.
+- `quantile_correction_qb_routing` (QC + QB): routes with a QB bias, updated as QB does: b ← b + δb, with δb measured
+  on the biased scores and the actual top-k. `moe_load_balance_bias_counting` sets what QC's loss counts: the
+  router's own top-k (default, `pre_bias`) or the biased selection (`post_bias`).
+  - Runs that started before 2026-12-09 used a buggy bias (b = δb of the router's own, unbiased scores). Never use
+    their results or rerun that version (user, 2026-12-09). The list is in AGENTS.md, "Known bugs in past runs".
 
 The experiment plan for the LB paper and its decision rules are in `AGENT_plans/paper_experiment_plan.md`. Metric
 definitions are in `skills/runsdb/references/metrics.md`.

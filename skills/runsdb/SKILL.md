@@ -82,6 +82,11 @@ have. Ask the user before installing it.
 - For what a metric means and how it is computed (with file:line references), read `references/metrics.md`.
 - Keep output small: narrow the selection, use `--cols`, and use `--steps` when comparing many runs.
   `--all` is meant for a few runs.
+- Buggy runs, never quote them: every run with `quantile_correction_qb_routing` that started before 2026-12-09 used a
+  buggy QC + QB bias. That is 5 runs: `26-11-10-experts2048_every2_qc_qb_routing` 000–002,
+  `26-12-07-experts2048_every2_bias_split_s1002` 004 and `26-12-07-experts2048_every2_qc_qb_routing_s1002` 000. Filter
+  with `NOT (COALESCE(quantile_correction_qb_routing, false) AND started < '2026-12-09')`; the column is NULL for most
+  runs, so leave the COALESCE in. See AGENTS.md, "Known bugs in past runs".
 
 ## Refreshing (login node only; compute nodes are offline)
 

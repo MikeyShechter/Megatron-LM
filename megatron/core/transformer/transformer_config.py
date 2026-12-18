@@ -933,10 +933,42 @@ class TransformerConfig(ModelParallelConfig):
     GEMM feature introduced since CUTLASS 2.8 (https://github.com/fanshiqing/grouped_gemm).
     """
 
+    moe_stacked_experts: bool = False
+    """With `moe_grouped_gemm`: hold each expert linear's local expert weights as one stacked
+    [local experts, out, in] tensor and run all local experts with one `torch._grouped_mm`, instead
+    of TE's GroupedLinear (one weight tensor and one GEMM per expert). Same model: expert i's slice
+    has TE's `weight{i}` orientation, initialization and checkpoint key/global shape (checkpoints
+    load either way), and Muon orthogonalizes each expert matrix as before. The cost per local
+    expert (GEMM launches, per-tensor optimizer and gradient bookkeeping) becomes a cost per layer.
+    Numerics differ slightly: other matmul kernels, and the weight gradient is rounded to bf16
+    before it is added to the fp32 main_grad (TE accumulates it in fp32). Only for what our runs
+    use: bf16, no bias, no FP8/FP4, expert tensor parallel size 1. Off by default: TE's path,
+    bit-identical to before (2026-12-06)."""
+
     moe_aux_loss_coeff: Union[float, List[float]] = 0.0
     """Scaling coefficient for the aux loss. A starting value of 1e-2 is recommended.
     If a list of load balancing types is provided for `moe_router_load_balancing_type`,
     a corresponding list of coefficients should be provided here."""
+
+    moe_additional_aux_loss_coeff: float = 0.0
+    """Coefficient of an aux loss (the "aux_loss" type, with the global counts of
+    `moe_use_global_lb`) added on top of `moe_router_load_balancing_type`, for combinations
+    such as quantile balancing + aux. Its counts come from the router's own top-k, before any
+    routing bias, as for the aux loss alone. Ignored when "aux_loss" is already one of the
+    load-balancing types. 0 (default) turns it off."""
+
+    moe_load_balance_bias_counting: Literal["default", "pre_bias", "post_bias"] = "default"
+    """Which top-k the load-balancing losses count while a selection bias routes the tokens
+    (DeepSeek's expert bias, `moe_router_enable_expert_bias`, or quantile balancing's bias).
+    "pre_bias": the router's own top-k before the bias, and QC takes its margins on the router's
+    own scores. "post_bias": the actual, biased selection. "default" keeps each loss's own rule:
+    the aux losses (aux, sequence-wise, global) count pre-bias, as Megatron and the DeepSeek-V3
+    report (Eq. 18) do, and QC counts post-bias. So "pre_bias" changes only QC, and "post_bias"
+    only the aux losses, whose probability term stays the router's own scores. Plain router only.
+    With QC + QB routing (`quantile_correction_qb_routing`), "default" and "pre_bias" have QC
+    count the router's own top-k, and "post_bias" the actual, biased selection: QC then takes its
+    margins on the scores the batch was routed with, the margin scores plus the routing bias. The
+    routing bias itself is updated the same way in both cases."""
 
     moe_load_balance_ste_width: float = field(
         default=0.0,
@@ -977,6 +1009,15 @@ class TransformerConfig(ModelParallelConfig):
     )
     """Stop gradients through the token-dependent Top-K threshold used to construct
     margin-based load-balancing STEs. Forward margins and routing are unchanged."""
+
+    moe_load_balance_detach_router_input: bool = False
+    """Keep the load-balancing gradient out of the network below the router. The load-balancing
+    losses still train the router weights (and bias), but their gradient stops at the router
+    input, so everything below the router gets only the LM gradient through it. The router gate
+    returns its logits twice: the copy used for routing and the combine weights passes its gradient
+    to the input and the weights, the copy used by the load-balancing losses only to the weights.
+    Forward values are unchanged, and there is no extra matmul. Plain router only (not the split
+    router, learnable biases or the bias adder)."""
 
     quantile_correction_mean_local: bool = False
     """Compute each rank's quantile-correction bias locally and average the resulting
@@ -1082,16 +1123,49 @@ class TransformerConfig(ModelParallelConfig):
     both sides until it holds every token, the identity kernel's support. Mass normalization keeps
     each window's total push at T. 1 keeps the usual window and code path."""
 
+    quantile_correction_window_all_biases: bool = False
+    """Window with all biases, for `quantile_correction_ste`: each expert's window becomes the
+    tokens whose assignment to it differs between the router's top-k and the top-k of the margin
+    scores + delta_b (the logits, or the normalized scores with `quantile_correction_post_margin`),
+    with every expert's shift applied at once. QC's usual window applies each expert's shift alone,
+    with no shift on the other experts. delta_b is QC's shift (after `moe_quantile_bias_iterations`
+    steps). Every pair in an expert's window gets the same push, as before: heights, mass
+    normalization and the entry point (detached or attached threshold) are unchanged. Replaces the
+    extended, symmetric and window-scale windows. No effect with
+    `quantile_correction_diff_from_biased`."""
+
+    quantile_correction_diff_from_biased: bool = False
+    """Diff from biased, for `quantile_correction_ste`: the gradient is A - B instead of QC's window
+    push. A is the router's top-k and B the top-k of the margin scores + delta_b (the logits, or the
+    normalized scores with `quantile_correction_post_margin`), with every expert's shift applied at
+    once (delta_b after `moe_quantile_bias_iterations` steps). Each pair that B removes from an
+    expert is pushed down and each pair that B adds is pushed up, with the push of a
+    mass-normalized QC window pair (2E*T/denom^2 per pair), so lambda keeps its scale. An expert's
+    total push is n_e minus its load under B. A - B is the gradient of Phi(0) - Phi(delta_b), with
+    Phi(b) = sum_t topK-sum(scores_t + b) - q sum_e b_e (Kimi K3's dual with the token variables
+    solved out): a lower bound on the joint price of balance that is exact when B is balanced. The
+    gradient enters at the normalized scores with `moe_load_balance_ste_post_activation`, else at
+    the logits. The threshold (attached or detached) and the window, height, coordinate, midpoint,
+    logistic and deadband options have no effect. The loss value is QC's."""
+
     quantile_correction_qb_routing: bool = False
-    """QC + QB: `quantile_correction_ste` that routes with the previous training step's delta_b,
-    as quantile balancing does with its bias. Each token goes to its top-k of (margin scores +
-    delta_b), where the margin scores are what QC takes its margins on: the logits, or the
-    normalized scores with `quantile_correction_post_margin`. The combine weights stay unbiased.
-    QC itself is unchanged: its margins, delta_b, windows and gradient come from the router's own
-    unbiased top-k, as without this flag. At finalize the bias becomes the step's delta_b, taken
-    like EQB over the whole global batch (the step's microbatches pooled; with one microbatch per
-    step that is the forward's own delta_b), so a batch is never routed with its own quantile.
-    Eval routes with the last training step's bias. Plain router only (not the split router)."""
+    """QC + QB: `quantile_correction_ste` that routes with a quantile-balancing bias b, updated the
+    way quantile balancing updates its bias. Each token goes to its top-k of (margin scores + b),
+    where the margin scores are what QC takes its margins on: the logits, or the normalized scores
+    with `quantile_correction_post_margin`. The combine weights stay unbiased. At finalize
+    b <- b + delta_b, then b is centered (mean 0 over experts, as QB does). delta_b is QC's shift
+    measured on the scores the batch was routed with (margin scores + b) and its actual, biased
+    top-k, taken like EQB over the whole global batch (the step's microbatches pooled). That is
+    QB's dual step: each expert's new bias gives it its share with every other expert at its
+    current bias. A batch is never routed with its own quantile. Eval routes with the last
+    training step's bias. What QC's own loss counts is set by `moe_load_balance_bias_counting`.
+    Plain router only (not the split router).
+
+    BUG, fixed 2026-12-09: before that date the bias was set to the step's delta_b of the router's
+    own, unbiased scores and top-k. That finds and scores each token's competitor without its bias,
+    as if every other expert had no bias, so it is not QB's update. Every run with this flag that
+    started before 2026-12-09 used the buggy bias: do not use their results, and do not bring the
+    old update back as an option."""
 
     moe_lb_deadband_vio: float = 0.0
     """Fixed per-expert deadband on the load-balancing signal: an expert whose load error in the
@@ -1227,6 +1301,15 @@ class TransformerConfig(ModelParallelConfig):
 
     moe_layer_recompute: bool = False
     """Memory optimization: checkpointing moe_layer to save actiavtion memory."""
+
+    moe_fused_sort_chunks: bool = False
+    """With the alltoall dispatcher: sort the received tokens by local expert after the all-to-all
+    (and back before the combine) with TE's fused kernel, while the permutation before the
+    all-to-all stays as `moe_permute_fusion` says. `moe_permute_fusion` turns on both, and at
+    E=2048 its fused permutation builds a [tokens, experts] map that costs more GPU time than the
+    fused sort saves; the unfused sort splits into ep_size * num_local_experts chunks in Python,
+    which leaves the GPU idle. Same permutation either way, so same results. Off by default
+    (2026-12-07)."""
 
     moe_permute_fusion: bool = False
     """Fuse token rearrangement ops during token dispatching."""

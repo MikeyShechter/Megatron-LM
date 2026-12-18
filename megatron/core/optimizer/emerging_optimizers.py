@@ -135,6 +135,9 @@ def _is_nonlinear_or_embedding(param):
     """True for parameters that should NOT use the emerging optimizer."""
     if getattr(param, 'moe_learnable_bias_use_sgd_optimizer', False):
         return False
+    if getattr(param, 'stacked_experts', False):
+        # moe_stacked_experts: a [local experts, out, in] stack of expert matrices. Muon, per matrix.
+        return False
     return getattr(param, 'is_embedding_or_output_parameter', False) or len(param.shape) != 2
 
 
@@ -294,6 +297,8 @@ class TensorParallelMuon(OrthogonalizedOptimizer):
             fp32_matmul_prec=fp32_matmul_prec,
             scaled_orthogonalize_fn=scaled_orthogonalize_fn,
         )
+        # Stacked expert weights (moe_stacked_experts) are the only 3D params routed to Muon.
+        self._has_stacked = any(p.ndim == 3 for group in self.param_groups for p in group["params"])
 
     def orthogonalize(self, p: torch.Tensor, grad: torch.Tensor, **kwargs: Any) -> torch.Tensor:
         """Orthogonalize the momentum.
@@ -394,12 +399,14 @@ class TensorParallelMuon(OrthogonalizedOptimizer):
     def step(self, closure: Optional[Callable] = None) -> Optional[float]:
         """One optimizer step.
 
-        ``ns_batch_size <= 1``: the per-matrix base step. Otherwise upstream LayerShardedMuon's
-        single-rank path: the momentum update of every param, then Newton-Schulz batched by
-        shape and the weight updates. Split QKV and TP-partitioned weights keep the per-matrix
-        orthogonalize.
+        ``ns_batch_size <= 1`` (and no stacked expert weights): the per-matrix base step.
+        Otherwise upstream LayerShardedMuon's single-rank path: the momentum update of every
+        param, then Newton-Schulz batched by shape and the weight updates. Split QKV and
+        TP-partitioned weights keep the per-matrix orthogonalize. Stacked expert weights
+        (moe_stacked_experts, the 3D params) get the Newton-Schulz of each expert matrix as
+        separate expert weights would (_orthogonalize_stacked).
         """
-        if self.ns_batch_size <= 1:
+        if self.ns_batch_size <= 1 and not self._has_stacked:
             return OrthogonalizedOptimizer.step(self, closure)
 
         loss = None if closure is None else closure()
@@ -421,16 +428,47 @@ class TensorParallelMuon(OrthogonalizedOptimizer):
 
             group_kwargs = {k: v for k, v in group.items() if k != "params"}
             with fp32_matmul_precision(self.fp32_matmul_prec):
+                # Only reachable with ns_batch_size <= 1 when stacked weights are present: the 2D
+                # params then all take the per-matrix path, as in the base step.
+                per_matrix = self.ns_batch_size <= 1
                 # 2. Split QKV and TP-partitioned weights: the per-matrix path.
                 for p in params:
-                    if not self._batchable(p):
+                    if p.ndim == 2 and (per_matrix or not self._batchable(p)):
                         self._apply_update(p, self.orthogonalize(p, ns_input(p), **group_kwargs), lr)
                 # 3. Everything else: Newton-Schulz batched by shape.
-                batched = [p for p in params if self._batchable(p)]
+                batched = [p for p in params if p.ndim == 2 and not per_matrix and self._batchable(p)]
                 for p, update in self._iter_ns(batched, ns_input, group_kwargs):
                     self._apply_update(p, update, lr)
                     del update
+                # 4. Stacked expert weights (moe_stacked_experts): each expert matrix as in 3.
+                for p in params:
+                    if p.ndim == 3:
+                        update = self._orthogonalize_stacked(p, ns_input(p), group_kwargs)
+                        self._apply_update(p, update, lr)
+                        del update
         return loss
+
+    def _orthogonalize_stacked(
+        self, p: torch.Tensor, x: torch.Tensor, group_kwargs: Dict[str, Any]
+    ) -> torch.Tensor:
+        """Newton-Schulz of each expert matrix of a stacked [experts, out, in] weight, as step 3
+        runs it for separate expert weights: chunks of at most ``ns_batch_size`` matrices batched,
+        and a chunk of one through orthogonalize() (bit-exact with the per-matrix path)."""
+        size = max(self.ns_batch_size, 1)
+        chunks = []
+        for start in range(0, x.size(0), size):
+            chunk = x[start : start + size]
+            if chunk.size(0) == 1:
+                chunks.append(self.orthogonalize(p[start], chunk[0], **group_kwargs).unsqueeze(0))
+                continue
+            orth = _batched_newton_schulz(
+                chunk.float(), steps=self.num_ns_steps, coefficient_type=self.coefficient_type
+            )
+            scale = get_muon_scale_factor(orth.size(-2), orth.size(-1), mode=self.scale_mode)
+            # Two sequential multiplies, as the per-matrix path's orth * scale * extra.
+            orth.mul_(scale).mul_(self.extra_scale_factor)
+            chunks.append(orth)
+        return chunks[0] if len(chunks) == 1 else torch.cat(chunks)
 
 
 class TensorParallelAdaptiveMuon(TensorParallelMuon, AdaptiveMuon):

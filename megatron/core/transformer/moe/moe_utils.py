@@ -1963,6 +1963,86 @@ def _quantile_correction_window_radius(
         return torch.where(target > 0, radius, torch.full_like(radius, -1.0))
 
 
+def _quantile_correction_biased_routing_map(
+    margin_scores: torch.Tensor, delta_bias: torch.Tensor, topk: int
+) -> torch.Tensor:
+    """Every token's top-k of `margin_scores` + delta_b, with all experts' shifts applied at once."""
+    with torch.no_grad():
+        biased = margin_scores.detach().float() + delta_bias.detach().float().unsqueeze(0)
+        indices = biased.topk(topk, dim=-1).indices
+        return torch.zeros_like(biased, dtype=torch.bool).scatter_(1, indices, True)
+
+
+def _quantile_correction_all_biases_window(
+    margin_scores: torch.Tensor,
+    routing_map: torch.Tensor,
+    delta_bias: torch.Tensor,
+    topk: int,
+    valid_tokens: Optional[torch.Tensor],
+) -> torch.Tensor:
+    """The window with all biases: the pairs whose assignment differs between `routing_map` and the
+    top-k of `margin_scores` + delta_b (`valid_tokens` None: every token is valid). QC's usual
+    window holds the pairs that each expert's own shift would flip with the other experts unshifted.
+    """
+    with torch.no_grad():
+        window = routing_map.bool() != _quantile_correction_biased_routing_map(
+            margin_scores, delta_bias, topk
+        )
+        if valid_tokens is not None:
+            window = window & valid_tokens.unsqueeze(-1).bool()
+        return window
+
+
+def _quantile_correction_diff_from_biased_surrogate(
+    logits: torch.Tensor,
+    routing_map: torch.Tensor,
+    topk: int,
+    num_experts: int,
+    reduce_group: Optional[torch.distributed.ProcessGroup],
+    delta_bias: Optional[torch.Tensor] = None,
+    topk_plus_one_indices: Optional[torch.Tensor] = None,
+    mean_local: bool = False,
+    topk_indices: Optional[torch.Tensor] = None,
+    exact_margin: bool = False,
+    estimator: str = "legacy",
+    num_bins: int = 1000,
+    post_scores: Optional[torch.Tensor] = None,
+    post_margin: bool = False,
+) -> torch.Tensor:
+    """Diff from biased (`quantile_correction_diff_from_biased`): the sum over pairs (t, e) of
+    (A_e^t - B_e^t) * entry_te. A is `routing_map`, B the top-k of the margin scores + delta_b
+    with every expert's shift applied at once. The margin scores are the logits, or `post_scores`
+    with `post_margin`. The entry is where the gradient enters: `post_scores` if given, else the
+    logits. Only its gradient is used.
+    """
+    margin_scores = post_scores if post_margin else logits
+    if delta_bias is None:
+        with torch.no_grad():
+            margin, valid_tokens = _load_balance_margin(
+                margin_scores.detach(),
+                routing_map,
+                quantile_correction_margin_position(exact_margin),
+                topk_indices=topk_indices,
+                topk_plus_one_indices=topk_plus_one_indices,
+            )
+            delta_bias = _quantile_correction_delta_bias(
+                margin,
+                valid_tokens,
+                topk,
+                num_experts,
+                reduce_group,
+                mean_local=mean_local,
+                estimator=estimator,
+                num_bins=num_bins,
+            )
+    entry = post_scores if post_scores is not None else logits
+    with torch.no_grad():
+        valid = routing_map.bool().any(dim=-1, keepdim=True)
+        biased_map = _quantile_correction_biased_routing_map(margin_scores, delta_bias, topk) & valid
+        weight = routing_map.float() - biased_map.float()
+    return (weight * entry.float()).sum()
+
+
 def _quantile_correction_load_surrogate(
     logits: torch.Tensor,
     routing_map: torch.Tensor,
@@ -1991,8 +2071,14 @@ def _quantile_correction_load_surrogate(
     window_scale: float = 1.0,
     all_tokens_valid: bool = False,
     precomputed_margin: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
+    window_all_biases: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
     """Build the hard-load surrogate and its per-expert QB correction.
+
+    `window_all_biases` (`quantile_correction_window_all_biases`): each expert's window is the
+    pairs where the routing map and the top-k of the margin scores + delta_b differ, with every
+    expert's shift applied at once (`_quantile_correction_all_biases_window`), instead of the
+    pairs its own shift alone would flip.
 
     `precomputed_margin`: (margin, valid_tokens) for the same margin input, routing map and top-k
     indices, without gradient, if the caller has them (delta_b was computed from them). They are
@@ -2059,15 +2145,25 @@ def _quantile_correction_load_surrogate(
             margin, valid_tokens, delta_bias, window_scale, reduce_group
         )
     # The window is built once: mass normalization counts it and the STE's backward uses it.
-    ste_window, ste_window_size = _quantile_correction_ste_window(
-        margin,
-        None if all_tokens_valid else valid_tokens,
-        delta_bias,
-        extended_window,
-        symmetric_window,
-        window_radius,
-        return_size=True,
-    )
+    if window_all_biases:
+        ste_window = _quantile_correction_all_biases_window(
+            post_scores if post_margin else logits,
+            routing_map,
+            delta_bias,
+            topk,
+            None if all_tokens_valid else valid_tokens,
+        )
+        ste_window_size = None
+    else:
+        ste_window, ste_window_size = _quantile_correction_ste_window(
+            margin,
+            None if all_tokens_valid else valid_tokens,
+            delta_bias,
+            extended_window,
+            symmetric_window,
+            window_radius,
+            return_size=True,
+        )
     expert_height = _quantile_correction_expert_height(
         margin,
         valid_tokens,
@@ -2638,6 +2734,8 @@ def direct_load_balancing_loss_func(
     quantile_correction_window_scale: float = 1.0,
     all_tokens_valid: bool = False,
     quantile_correction_margin: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
+    quantile_correction_window_all_biases: bool = False,
+    quantile_correction_diff_from_biased: bool = False,
 ) -> torch.Tensor:
     """Calculate direct routed-load balance loss with optional STE.
 
@@ -2676,6 +2774,12 @@ def direct_load_balancing_loss_func(
       exact_jump, coordinate_perturbation and noisy losses.
     - `load_balance_ste_full_attach_threshold` (full STE only): the gradient enters at the exact
       leave-one-out margin u_e - m(u_{-e}), with the threshold attached, instead of at u_e.
+    - `quantile_correction_window_all_biases` (quantile correction only): each expert's window is
+      the pairs where the routing map and the top-k of the margin scores + delta_b differ, with
+      every expert's shift applied at once.
+    - `quantile_correction_diff_from_biased` (quantile correction only): the gradient is
+      2E*T/denom^2 * (A - B), A the routing map and B that top-k, instead of the window push
+      (`_quantile_correction_diff_from_biased_surrogate`). The loss value is unchanged.
     """
     total_num_tokens_tensor = _float32_scalar(total_num_tokens, tokens_per_expert.device)
     denom = torch.clamp(total_num_tokens_tensor * float(topk), min=1.0)
@@ -2723,7 +2827,25 @@ def direct_load_balancing_loss_func(
         coordinate_surrogate = None
         midpoint_surrogate = None
         logistic_surrogate = None
-        if load_balancing_type == "quantile_correction_ste" and quantile_correction_logistic_tau > 0.0:
+        diff_surrogate = None
+        if load_balancing_type == "quantile_correction_ste" and quantile_correction_diff_from_biased:
+            diff_surrogate = _quantile_correction_diff_from_biased_surrogate(
+                logits,
+                routing_map,
+                topk,
+                num_experts,
+                reduce_group,
+                delta_bias=quantile_correction_delta_bias,
+                topk_plus_one_indices=load_balance_topk_plus_one_indices,
+                mean_local=quantile_correction_mean_local,
+                topk_indices=load_balance_topk_indices,
+                exact_margin=quantile_correction_exact_margin,
+                estimator=quantile_estimator,
+                num_bins=quantile_histogram_bins,
+                post_scores=load_balance_ste_post_scores,
+                post_margin=quantile_correction_post_margin,
+            )
+        elif load_balancing_type == "quantile_correction_ste" and quantile_correction_logistic_tau > 0.0:
             logistic_surrogate = _quantile_correction_logistic_surrogate(
                 logits,
                 routing_map,
@@ -2804,6 +2926,7 @@ def direct_load_balancing_loss_func(
                     window_scale=quantile_correction_window_scale,
                     all_tokens_valid=all_tokens_valid,
                     precomputed_margin=quantile_correction_margin,
+                    window_all_biases=quantile_correction_window_all_biases,
                 )
             )
             ste_load_frac = ste_tokens_per_expert.float() / denom
@@ -2893,6 +3016,16 @@ def direct_load_balancing_loss_func(
                 * logistic_surrogate
             )
             loss = loss + logistic_surrogate - logistic_surrogate.detach()
+        if diff_surrogate is not None:
+            # 2E*T/denom^2 per pair that B moves: a mass-normalized quantile-correction window
+            # pair's push.
+            diff_surrogate = (
+                hard_load_frac.new_tensor(2.0 * float(num_experts))
+                * total_num_tokens_tensor
+                / torch.square(denom)
+                * diff_surrogate
+            )
+            loss = loss + diff_surrogate - diff_surrogate.detach()
         if load_balancing_type == "centered_fsq_and_var":
             reusable_margin = (
                 ste_margin if ste_rect_poistion == load_balance_ste_rect_poistion else None
@@ -6088,6 +6221,72 @@ def router_gating_linear(
         torch.Tensor: The output tensor.
     """
     return RouterGatingLinearFunction.apply(inp, weight, bias, router_dtype)
+
+
+class RouterGatingLinearLBSplitFunction(torch.autograd.Function):
+    """RouterGatingLinearFunction with a second copy of the logits for the load-balancing losses
+    (`moe_load_balance_detach_router_input`).
+
+    Both outputs hold the same logits. The gradient of the first (routing, combine weights, LM
+    loss) reaches the input, the weight and the bias. The gradient of the second (the
+    load-balancing losses) reaches only the weight and the bias, so the balancing signal trains
+    the router but stops at its input. Same GEMMs as RouterGatingLinearFunction: one forward, and
+    in the backward the input gradient from the first output's gradient and the weight gradient
+    from the sum of both.
+    """
+
+    @staticmethod
+    def forward(
+        ctx,
+        inp: torch.Tensor,
+        weight: torch.Tensor,
+        bias: Optional[torch.Tensor],
+        router_dtype: torch.dtype,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Return (logits, a copy of the logits for the load-balancing losses)."""
+        output = RouterGatingLinearFunction.forward(ctx, inp, weight, bias, router_dtype)
+        return output, output.clone()
+
+    @staticmethod
+    def backward(
+        ctx, grad_output: torch.Tensor, grad_output_load_balance: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor], None]:
+        """Input gradient from the first output's gradient only, weight and bias gradients from
+        the sum of both outputs' gradients."""
+        inp, weight, bias = ctx.saved_tensors
+        inp_shape = inp.shape
+        inp = inp.view(-1, inp_shape[-1])
+        grad_output = grad_output.contiguous().view(-1, grad_output.shape[-1])
+        grad_output_all = grad_output + grad_output_load_balance.contiguous().view(
+            -1, grad_output_load_balance.shape[-1]
+        )
+
+        if te_general_gemm is not None and ctx.router_dtype != torch.float64:
+            grad_input = te_general_gemm(
+                weight.to(ctx.router_dtype), grad_output, ctx.router_dtype, layout="NN", grad=True
+            )
+            grad_weight = te_general_gemm(
+                inp.to(ctx.router_dtype), grad_output_all, ctx.router_dtype, layout="NT", grad=True
+            )
+            grad_input = grad_input[0].to(ctx.input_dtype)
+            grad_weight = grad_weight[0].to(ctx.weight_dtype)
+        else:
+            grad_input = torch.mm(grad_output, weight.to(ctx.router_dtype)).to(ctx.input_dtype)
+            grad_weight = torch.mm(grad_output_all.t(), inp.to(ctx.router_dtype)).to(
+                ctx.weight_dtype
+            )
+
+        grad_bias = grad_output_all.sum(dim=0).to(bias.dtype) if bias is not None else None
+        grad_input = grad_input.view(*inp_shape)
+        return grad_input, grad_weight, grad_bias, None
+
+
+def router_gating_linear_lb_split(
+    inp: torch.Tensor, weight: torch.Tensor, bias: Optional[torch.Tensor], router_dtype: torch.dtype
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """router_gating_linear that also returns a copy of the logits for the load-balancing losses,
+    whose gradient reaches `weight` and `bias` but not `inp` (RouterGatingLinearLBSplitFunction)."""
+    return RouterGatingLinearLBSplitFunction.apply(inp, weight, bias, router_dtype)
 
 
 def get_align_size_for_quantization(config: TransformerConfig) -> int:

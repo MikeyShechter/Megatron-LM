@@ -13,7 +13,7 @@ import torch.nn.functional as F
 
 from megatron.core import tensor_parallel
 from megatron.core.activations import squared_relu
-from megatron.core.dist_checkpointing.mapping import ShardedStateDict
+from megatron.core.dist_checkpointing.mapping import ShardedStateDict, ShardedTensor
 from megatron.core.dist_checkpointing.utils import replace_prefix_for_sharding
 from megatron.core.extensions.transformer_engine import HAVE_TE
 from megatron.core.fusions.fused_bias_geglu import quick_gelu, weighted_bias_quick_geglu_impl
@@ -38,12 +38,17 @@ from megatron.core.transformer.moe.token_dispatcher_inference import (
     InferenceAllGatherDispatcherBase,
     NVLSAllGatherVDispatcher,
 )
+from megatron.core.tensor_parallel.random import (
+    get_cuda_rng_tracker,
+    get_expert_parallel_rng_tracker_name,
+)
 from megatron.core.transformer.transformer_config import TransformerConfig
 from megatron.core.transformer.utils import (
     ensure_metadata_has_dp_cp_group,
     sharded_state_dict_default,
 )
 from megatron.core.typed_torch import apply_module, not_none
+from megatron.core.utils import get_pg_rank, get_pg_size
 
 if HAVE_TE:
     from megatron.core.extensions.transformer_engine import Fp8Padding, Fp8Unpadding
@@ -153,6 +158,97 @@ class GroupedMLPSubmodules:
     """
 
 
+class StackedGroupedLinear(MegatronModule):
+    """One expert linear (fc1 or fc2) of all local experts, held as a single stacked weight.
+
+    TEGroupedMLP builds these instead of TE's grouped linears when `config.moe_stacked_experts` is
+    set (see that flag). `weight` is [num_local_experts, output_size, input_size]: slice i is what
+    TE holds as `weight{i}`, initialized the same way (the same init method, under the
+    expert-parallel RNG tracker, experts in order) and checkpointed under the same key and global
+    [all experts, out, in] shape. The forward runs all local experts with one `torch._grouped_mm`,
+    and autograd's grouped backward gives the input gradient and the (bf16) weight gradient.
+    """
+
+    def __init__(
+        self,
+        num_gemms: int,
+        input_size: int,
+        output_size: int,
+        *,
+        config: TransformerConfig,
+        init_method: Callable,
+        bias: bool,
+        skip_bias_add: bool,
+        is_expert: bool = True,
+        tp_comm_buffer_name: Optional[str] = None,
+        pg_collection: Optional[ProcessGroupCollection] = None,
+    ):
+        super().__init__(config=config)
+        self.num_gemms = num_gemms
+        if pg_collection is None:
+            pg_collection = ProcessGroupCollection.use_mpu_process_groups()
+        self._pg_collection = pg_collection
+        self.weight = torch.nn.Parameter(
+            torch.empty(
+                num_gemms,
+                output_size,
+                input_size,
+                device=torch.cuda.current_device(),
+                dtype=config.params_dtype,
+            )
+        )
+        if config.perform_initialization:
+            # As TE's GroupedLinear: each expert's weight in turn, under the expert-parallel RNG
+            # tracker, so the stacked weight starts equal to TE's weight0, weight1, ...
+            tracker = get_cuda_rng_tracker()
+            if tracker.is_initialized():
+                with tracker.fork(get_expert_parallel_rng_tracker_name()):
+                    for i in range(num_gemms):
+                        init_method(self.weight.data[i])
+            else:
+                for i in range(num_gemms):
+                    init_method(self.weight.data[i])
+        # As TE's expert weights: reduced over the expert data-parallel group, not the full one.
+        setattr(self.weight, "allreduce", not (is_expert and config.expert_model_parallel_size > 1))
+        # Routes the 3D weight to Muon, which orthogonalizes each expert matrix (not to Adam).
+        setattr(self.weight, "stacked_experts", True)
+
+    def forward(self, x: torch.Tensor, m_splits: list) -> Tuple[torch.Tensor, None]:
+        """All local experts at once: the rows of `x` are grouped by expert, `m_splits[i]` each."""
+        offs = (
+            torch.tensor(m_splits, dtype=torch.int32)
+            .cumsum(0, dtype=torch.int32)
+            .to(x.device, non_blocking=True)
+        )
+        return torch._grouped_mm(x, self.weight.transpose(1, 2), offs=offs), None
+
+    def backward_dw(self):
+        """Nothing deferred: the weight gradient comes with the regular backward."""
+
+    def sharded_state_dict(
+        self, prefix: str = '', sharded_offsets: tuple = (), metadata: Optional[dict] = None
+    ) -> ShardedStateDict:
+        """`weight` as this rank's slice of the [all experts, out, in] tensor that TE's grouped
+        linear saves expert by expert (same key and global shape, so checkpoints load either way).
+        """
+        ep_axis = len(sharded_offsets)
+        key = f'{prefix}weight'
+        return {
+            key: ShardedTensor.from_rank_offsets(
+                key,
+                self.weight,
+                *sharded_offsets,
+                (ep_axis, get_pg_rank(self._pg_collection.ep), get_pg_size(self._pg_collection.ep)),
+                replica_id=(
+                    0,
+                    get_pg_rank(self._pg_collection.expt_tp),
+                    get_pg_rank(self._pg_collection.expt_dp),
+                ),
+                prepend_axis_num=ep_axis,
+            )
+        }
+
+
 class TEGroupedMLP(MegatronModule):
     """An efficient implementation of the Experts layer using TE's GroupedLinear.
 
@@ -182,7 +278,12 @@ class TEGroupedMLP(MegatronModule):
         if self.config.gated_linear_unit:
             ffn_hidden_size *= 2
 
-        self.linear_fc1 = submodules.linear_fc1(
+        # moe_stacked_experts: one stacked weight per linear and one grouped matmul, instead of TE.
+        fc1_builder, fc2_builder = submodules.linear_fc1, submodules.linear_fc2
+        if getattr(self.config, "moe_stacked_experts", False):
+            fc1_builder = fc2_builder = StackedGroupedLinear
+
+        self.linear_fc1 = fc1_builder(
             self.num_local_experts,
             self.input_size if self.config.moe_latent_size is None else self.config.moe_latent_size,
             ffn_hidden_size,
@@ -200,7 +301,7 @@ class TEGroupedMLP(MegatronModule):
         else:
             self.activation_func = self.config.activation_func
 
-        self.linear_fc2 = submodules.linear_fc2(
+        self.linear_fc2 = fc2_builder(
             self.num_local_experts,
             not_none(self.config.moe_ffn_hidden_size),
             (
