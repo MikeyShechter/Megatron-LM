@@ -73,17 +73,26 @@ Checkpoint continuation (the `checkpoint` option)
 Container and files
 - GPU runs: Pyxis/Enroot, fixed image `nvcr.io/nvidia/pytorch:26.10-py3` (no per-run choice; the operator sets
   `gpu_image` for everyone). 0g runs use the host's Python, no container.
-- The staged repo is mounted read/write at `/work` (the command starts there); the checkpoint dir at `/checkpoint`
-  (`CLUSTERBOT_CHECKPOINT_DIR=/checkpoint`, its visibility inside the container unverified). `$HOME` and the rest
-  of the fast storage are not mounted explicitly. User inside the container: unverified (`id`, `findmnt` in the
-  env check).
-- Extra Python packages: `clusterbot/env.sh` pip-installs `clusterbot/requirements.txt` (pinned to uv.lock) into a
-  user site under `/work/.cb/pyuser` (`PYTHONUSERBASE`), so the image's PyTorch/TE/NCCL stay. Needs PyPI and
-  GitHub from the node. Done once per request (continuations reuse it); each new request gets a fresh `/work`.
+- Env check 2026-12-18 (request a7ebfd91f524, svg-1, 1 B200): the command runs as root in the container. The
+  staged repo is at `/work` (no `.git`), `/checkpoint` is mounted too; both nfs4 there (30 TB, ~870 MB/s write).
+  `/tmp` is the node's local disk (28 TB). `/dev/shm` (2 TB) is NOEXEC: never put Triton/inductor caches there.
+  ClusterBot sets `TMPDIR=/run/clusterbot-cache`. No `scontrol` or `srun` inside the container. All SLURM_* vars
+  are set (`SLURM_NODEID`, `SLURM_NNODES`, `SLURM_JOB_NODELIST`, `SLURM_GPUS_ON_NODE`, `SLURM_CLUSTER_NAME`, ...).
+  Without `checkpoint` no `CLUSTERBOT_*` variable is set. Default resources: 4 CPUs and 32 GB RAM per node, so
+  training jobs need `cpus` and `mem`.
+- Image versions (26.10): Python 3.12.3, torch 2.15.0a0 (CUDA 13.4, cuDNN 9.27, NCCL 2.32.3), Transformer Engine
+  2.20.2, apex, flash_attn 2.8.3, triton 3.8, numpy 2.1, wandb 0.30, huggingface_hub 1.33, datasets 4.7,
+  nvidia_resiliency_ext 0.7, pybind11, gcc 13, ninja. Missing: emerging_optimizers (Muon), transformers,
+  tensorstore. B200 nodes there: driver 580 (CUDA 13.4), 8 x 400G InfiniBand with GPUDirect RDMA.
+- Extra Python packages: `clusterbot/env.sh` pip-installs `clusterbot/requirements.txt` (only what the image lacks,
+  pinned to uv.lock) into a user site under `/work/.cb/pyuser` (`PYTHONUSERBASE`), so the image's PyTorch/TE/NCCL
+  stay. Takes under a minute. Done once per request (continuations reuse it); each new request gets a fresh
+  `/work`.
 - Files stay on the cluster under `<fast-root>/.clusterbot/<request-id>/` (repo in `source/`, stdout in
   `interactive-N.out`), no expiry or size cap from ClusterBot. Via Slack: 8000 chars inline, 4 MB per attachment,
   staged files up to 256 MB. Checkpoints must go out through HF.
-- Internet from compute nodes (HF, PyPI, wandb): unverified.
+- Internet from compute nodes: PyPI, GitHub, Hugging Face, api.wandb.ai and download.pytorch.org all reachable
+  (svg-1). HF download: 1 GiB DCLM shard in 7 s (141 MiB/s, single file).
 
 Secrets
 - `HF_TOKEN`: installed 2026-12-18; the advisor verified it authenticates as `MikeyShechter` on 10 clusters. Not on
@@ -92,6 +101,11 @@ Secrets
   `~/.clusterbot-secrets/hf_token-<member ID>` (dir 0700, file 0600) on the cluster account. ClusterBot mounts it
   read-only and exports `HF_TOKEN` in GPU and 0g jobs. The member ID must be U08STG4UJES (ClusterBot guessed
   U0AEHRE7VRU once, which is not ours: the advisor must check the bot-to-member mapping for our bot).
+- PROBLEM (2026-12-18): in request a7ebfd91f524 `HF_TOKEN` authenticated as HF user `idob8`, not `MikeyShechter`.
+  ClusterBot can't tell which file was loaded (the job log's first line, "HF [redacted]", is the runner's
+  "HF token: loaded"). The advisor must check: `<state_dir>/jobs.sqlite3` -> request's host; there the staged
+  `plan.json`'s `hf_token_member` (U08STG4UJES = member file; absent = shared `hf_token` fallback). Until fixed,
+  never write to HF from a job: it would act as someone else.
 - No supported way to pass `WANDB_API_KEY`: use offline wandb and upload the run dir to HF.
 
 ClusterBot runs are compared only with other ClusterBot runs (user, 2026-12-18), so data and configs there do not
@@ -133,6 +147,9 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
     outputs (final checkpoint, logs, offline wandb) back through HF.
 
 ## Following a request
+
+- Queue waits so far: 1 B200 for 1 h waited ~25 min (2026-12-18). The env check itself takes ~2-3 min.
+- Keep each `wait_for_clusterbot` under ~1500 s: the MCP client aborts a call silent for 1800 s.
 
 - ClusterBot answers in the request's thread: request ID, then QUEUED / RUNNING / FAILED / finished. Keep checking
   with `wait_for_clusterbot(request_ts, since_ts=<last_seen_ts>, until_regex="finished|failed|error|cancel")`.

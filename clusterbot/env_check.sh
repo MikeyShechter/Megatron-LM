@@ -98,36 +98,33 @@ fi
 
 [[ $NODE == 0 ]] && sec "8. NCCL"
 MASTER_PORT=$((MASTER_PORT + 1)) NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,NET bash clusterbot/launch.sh clusterbot/nccl_test.py 2>&1 \
-  | grep -E '^\[nccl_test\]|^\[launch|NCCL INFO (NET/|Using network|NCCL version|Init COMPLETE)|Error|error' | awk '!seen[$0]++' | head -60
+  | grep -E '^\[nccl_test\]|^\[launch|NCCL INFO (NET/IB : Using|Using network|NCCL version)|Error|error' \
+  | sed -E 's/^[^ ]+ \[[0-9]+\] NCCL INFO/NCCL INFO/' | awk '!seen[$0]++' | head -60
 
-[[ $NODE == 0 ]] && sec "9. Megatron smoke: tiny MoE, mock data, 20 iters, save, then resume to 30"
+[[ $NODE == 0 ]] && sec "9. Megatron smoke: tiny MoE on mock data; 30 iters straight vs 20 + resume to 30"
 EP=$(( CB_WORLD_SIZE < 8 ? CB_WORLD_SIZE : 8 ))
 SMOKE=$CB_DIR/smoke
-smoke() {  # $1 = train iters, $2 = port offset
-  MASTER_PORT=$((MASTER_PORT + $2)) bash clusterbot/launch.sh pretrain_gpt.py --config clusterbot/configs/smoke_moe.yaml \
-    --expert-model-parallel-size "$EP" --train-iters "$1" \
-    --save "$SMOKE/ckpt" --load "$SMOKE/ckpt" --wandb-save-dir "$SMOKE/wandb" 2>&1
+smoke() {  # $1 = run name, $2 = port offset, then extra Megatron args; every node writes its own log
+  local name=$1 off=$2; shift 2
+  MASTER_PORT=$((MASTER_PORT + off)) bash clusterbot/launch.sh pretrain_gpt.py --config clusterbot/configs/smoke_moe.yaml \
+    --expert-model-parallel-size "$EP" --train-iters 30 --wandb-save-dir "$SMOKE/wandb" "$@" \
+    > "$CB_DIR/smoke_${name}_node$NODE.log" 2>&1
+  echo $? > "$CB_DIR/smoke_${name}_node$NODE.rc"
 }
-for run in "20 2" "30 3"; do
-  set -- $run
-  [[ $NODE == 0 ]] && echo "--- train_iters=$1 (EP=$EP) ---"
-  t0=$(date +%s)
-  smoke "$1" "$2" > "$CB_DIR/smoke_$1_node$NODE.log"
-  echo $? > "$CB_DIR/smoke_$1_node$NODE.rc"
-  if [[ $NODE == 0 ]]; then
-    # Megatron logs iterations on the last rank, which is on the last node: read every node's log.
-    for i in $(seq 60); do (( $(ls "$CB_DIR"/smoke_$1_node*.rc | wc -l) >= CB_NNODES )) && break; sleep 2; done
-    cat "$CB_DIR"/smoke_$1_node*.log \
-      | grep -E 'iteration +[0-9]+/|loading checkpoint|loaded checkpoint|saving checkpoint|successfully saved|validation loss|Traceback|Error|error:' \
-      | grep -vE 'UserWarning|FutureWarning' | head -60
-    echo "exit codes per node: $(cat "$CB_DIR"/smoke_$1_node*.rc | tr '\n' ' '), $(( $(date +%s) - t0 )) s"
-    grep -qv '^0$' "$CB_DIR"/smoke_$1_node*.rc && { echo "--- last 60 lines of node 0 ---"; tail -60 "$CB_DIR/smoke_$1_node0.log"; }
-  fi
-done
-[[ $NODE == 0 ]] && find "$SMOKE/wandb" -maxdepth 3 -name 'offline-run-*' 2>/dev/null | head -3 | sed 's/^/offline wandb run: /'
+t0=$(date +%s)
+smoke straight 2
+smoke first20 3 --save "$SMOKE/ckpt" --load "$SMOKE/ckpt" --exit-interval 20
+smoke resumed 4 --save "$SMOKE/ckpt" --load "$SMOKE/ckpt"
+if [[ $NODE == 0 ]]; then
+  # Megatron logs iterations on the last rank, which is on the last node: wait for every node's logs.
+  for i in $(seq 60); do (( $(ls "$CB_DIR"/smoke_resumed_node*.rc 2>/dev/null | wc -l) >= CB_NNODES )) && break; sleep 2; done
+  echo "EP=$EP, world $CB_WORLD_SIZE, 3 runs in $(( $(date +%s) - t0 )) s"
+  python clusterbot/smoke_report.py straight first20 resumed
+  find "$SMOKE/wandb" -maxdepth 3 -name 'offline-run-*' 2>/dev/null | head -1 | sed 's/^/offline wandb run, e.g.: /'
+fi
 
 if [[ $NODE == 0 ]]; then
-  sec "10. Hugging Face: account and download speed (one 1 GiB DCLM shard)"
+  sec "10. Hugging Face: token account, anonymous download speed (one 1 GiB DCLM shard)"
   python - <<'EOF'
 import json, os, time
 from huggingface_hub import HfApi, hf_hub_download
@@ -136,9 +133,9 @@ try:
 except Exception as e:
     print("HF whoami failed:", type(e).__name__, str(e)[:200])
 repo, d = "a9lim/dclm-100b-neox", os.path.join(os.environ["CB_DIR"], "data")
-print("meta.json:", json.dumps(json.load(open(hf_hub_download(repo, "meta.json", repo_type="dataset", local_dir=d)))))
+# Anonymous download (token=False): public data, and HF counts egress against the token's account.
 t = time.time()
-p = hf_hub_download(repo, "train.0000.bin", repo_type="dataset", local_dir=d)
+p = hf_hub_download(repo, "train.0000.bin", repo_type="dataset", local_dir=d, token=False)
 dt = time.time() - t
 print(f"train.0000.bin: {os.path.getsize(p) / 2**30:.2f} GiB in {dt:.1f} s = {os.path.getsize(p) / 2**20 / dt:.0f} MiB/s")
 EOF
