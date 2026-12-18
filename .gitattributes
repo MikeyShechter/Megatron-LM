@@ -1,0 +1,2 @@
+# Shell scripts keep LF line endings in every checkout (ClusterBot runs them with bash).
+*.sh text eol=lf
