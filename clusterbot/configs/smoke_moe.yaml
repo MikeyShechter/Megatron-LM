@@ -1,0 +1,51 @@
+# Tiny MoE GPT on mock data, for clusterbot/env_check.sh: checks that Megatron, Transformer Engine,
+# Muon, the dataset helpers, checkpoint save/load and offline wandb work in the ClusterBot image.
+# Flat keys for pretrain_gpt.py --config; env_check.sh adds parallelism, iterations and paths.
+mock_data: true
+split: "98,1,1"
+tokenizer_type: NullTokenizer
+vocab_size: 50277
+padded_vocab_size: 50304
+null_tokenizer_eod_id: 0
+
+num_layers: 2
+hidden_size: 256
+num_attention_heads: 4
+seq_length: 512
+max_position_embeddings: 512
+disable_bias_linear: true
+squared_relu: true
+
+num_experts: 8
+moe_router_topk: 2
+moe_ffn_hidden_size: 256
+moe_grouped_gemm: true
+moe_token_dispatcher_type: alltoall
+moe_router_dtype: fp32
+moe_router_load_balancing_type: aux_loss
+moe_aux_loss_coeff: 0.01
+
+optimizer: muon
+muon_scale_mode: shape_scaling
+muon_nesterov: true
+muon_momentum: 0.95
+lr: 0.02
+decoupled_lr: 0.002
+min_lr: 1.0e-6
+clip_grad: 1.0
+lr_decay_style: constant
+lr_warmup_iters: 0
+
+micro_batch_size: 4
+bf16: true
+seed: 1234
+deterministic_mode: true
+attention_backend: unfused
+cross_entropy_loss_fusion: false
+
+log_interval: 1
+eval_interval: 10
+eval_iters: 2
+save_interval: 20
+wandb_project: clusterbot-smoke
+wandb_exp_name: smoke

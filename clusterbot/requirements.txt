@@ -1,0 +1,9 @@
+# Python packages that clusterbot/env.sh installs on top of the job's container image
+# (nvcr.io/nvidia/pytorch, which already brings PyTorch, Transformer Engine, NCCL and numpy).
+# Versions follow uv.lock, so every ClusterBot run gets the same packages.
+wandb==0.26.1
+einops==0.8.2
+huggingface_hub[hf_xet]==0.36.2
+pybind11==3.0.4
+absl-py==2.4.0
+emerging-optimizers @ git+https://github.com/NVIDIA-NeMo/Emerging-Optimizers.git@1effa026ff096b7fa1063ca2fba19d98be6e6cdf
