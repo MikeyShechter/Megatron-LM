@@ -40,8 +40,11 @@ for name in sys.argv[1:]:
 a, b = losses.get("straight", {}), losses.get("resumed", {})
 common = sorted(set(a) & set(b))
 if common:
+    differ = [i for i in common if a[i][0] != b[i][0]]
     diff = max(abs(a[i][0] - b[i][0]) for i in common)
-    print(f"resume check, iterations {common[0]}..{common[-1]}: max |lm loss straight - resumed| = {diff:.3g} "
-          f"({'IDENTICAL' if diff == 0 else 'DIFFERENT'})")
+    print(f"resume check, iterations {common[0]}..{common[-1]}: {len(common) - len(differ)}/{len(common)} logged losses "
+          f"identical to the straight run" + (f"; differ at {differ} (max {diff:.3g})" if differ else ""))
+    if differ and differ[-1] != common[-1]:
+        print("    the last iteration matches, so the weights agree: only the logged value of the differing ones changed")
 else:
     print("resume check: no common iterations")

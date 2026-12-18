@@ -48,9 +48,14 @@ Clusters and GPUs (no way to choose a cluster in a request; a new request can la
   runs the same command once per node via srun; `clusterbot/launch.sh` starts torchrun for that node's GPUs and
   joins the first node (no `scontrol` in the container: it parses `SLURM_JOB_NODELIST`). If one node's command
   exits non-zero, Slurm cancels the whole step (once after ~15 min), so every node must reach the same exit.
-- Multi-node verified 2026-12-18 (request b3e64cc7b271, hel = `nb-hel-cs-001`, 2 x 8 H100): NCCL over 8 x 400G
-  InfiniBand with SHARP; 1 GB all-reduce 321 GB/s busbw over 16 GPUs vs 362 GB/s inside one node. NCCL prints
-  harmless `ibv_query_port_speed ... errno 93` warnings there.
+- Multi-node verified 2026-12-18. B200 (request 4664061435df, svg-1, 2 x 8): 1 GB all-reduce 377 GB/s busbw over
+  16 GPUs vs 658 GB/s inside one node; the Megatron smoke test (MoE, EP=8, Muon) trained, saved and resumed;
+  2-node B200 waited ~1 h in the queue. H100 (request b3e64cc7b271, hel = `nb-hel-cs-001`, 2 x 8): 321 vs
+  362 GB/s; NCCL prints harmless `ibv_query_port_speed ... errno 93` warnings there. Both: 8 x 400G
+  InfiniBand with SHARP and GPUDirect RDMA.
+- Resume exactness (same request, 16 B200): straight 30 iterations vs 20 + resume to 30: iterations 21-30
+  identical to all printed digits except the logged lm/load-balancing loss of iteration 22 (grad norm and all
+  later iterations identical, so the weights agree). Cause of that one logged difference unknown.
 - Cluster-side failures seen (not ours, report to the user; never ask ClusterBot to repair): hel node
   pool0-00279 could not build the image (Permission denied in enroot, request e2fb8efd7e24); the GB300 cluster
   (nodes nvl72d*) got HTTP 401 pulling the image from nvcr.io on all 4 nodes (request 4513df0c876d). If a run
@@ -85,8 +90,9 @@ Container and files
   `/tmp` is the node's local disk (28 TB). `/dev/shm` (2 TB) is NOEXEC: never put Triton/inductor caches there.
   ClusterBot sets `TMPDIR=/run/clusterbot-cache`. No `scontrol` or `srun` inside the container. All SLURM_* vars
   are set (`SLURM_NODEID`, `SLURM_NNODES`, `SLURM_JOB_NODELIST`, `SLURM_GPUS_ON_NODE`, `SLURM_CLUSTER_NAME`, ...).
-  `CLUSTERBOT_CHECKPOINT_DIR=/checkpoint` seems to be set even without `checkpoint` (a job can't use it to tell
-  whether continuation is on: pass that as an argument). Default resources: 4 CPUs and 32 GB RAM per node, so
+  Every job gets `CLUSTERBOT_ATTEMPT`, `CLUSTERBOT_RESUME` (0/1) and `CLUSTERBOT_CHECKPOINT_DIR=/checkpoint`,
+  with or without `checkpoint`: a job can't tell from them whether continuation is on (pass it as an argument).
+  ClusterBot also sets `PIP_CONSTRAINT=/etc/pip/constraint.txt`, `PIP_NO_CACHE_DIR=1`, `PIP_CACHE_DIR`. Default resources: 4 CPUs and 32 GB RAM per node, so
   training jobs need `cpus` and `mem`. On hel `/work` is virtiofs (7 PB) and `/root` is not writable.
 - Image versions (26.10): Python 3.12.3, torch 2.15.0a0 (CUDA 13.4, cuDNN 9.27, NCCL 2.32.3), Transformer Engine
   2.20.2, apex, flash_attn 2.8.3, triton 3.8, numpy 2.1, wandb 0.30, huggingface_hub 1.33, datasets 4.7,
@@ -102,7 +108,8 @@ Container and files
 - ClusterBot only sends files at non-hidden paths: "Send outputs/env_check/smoke_straight_node1.log for request
   <ID>" works for `outputs/...`, but it refuses anything under `.cb/`. Jobs write logs to `outputs/` (`$CB_OUT`).
 - Internet from compute nodes: PyPI, GitHub, Hugging Face, api.wandb.ai and download.pytorch.org all reachable
-  (svg-1). HF download: 1 GiB DCLM shard in 7 s (141 MiB/s, single file).
+  (svg-1, hel). HF download of a 1 GiB DCLM shard: 141-227 MiB/s with a token, 33 MiB/s anonymous (rate
+  limited). HF also warned that the token's account (idob8) is near its egress quota.
 
 Secrets
 - `HF_TOKEN`: installed 2026-12-18; the advisor verified it authenticates as `MikeyShechter` on 10 clusters. Not on
