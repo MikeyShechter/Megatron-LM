@@ -8,10 +8,12 @@
 # - Uses the same determinism and wandb settings as run_megatron.sh on JSC.
 
 export CB_REPO=$PWD
-export CB_DIR=$CB_REPO/.cb                       # everything this job writes besides checkpoints
+export CB_DIR=$CB_REPO/.cb                       # packages, caches, data: everything internal
+export CB_OUT=$CB_REPO/outputs                   # logs and results: ClusterBot can send files from here
+                                                 # (it refuses paths inside dot-directories such as .cb)
 export CB_NODE=${SLURM_NODEID:-0}
 export CB_NNODES=${SLURM_NNODES:-${SLURM_JOB_NUM_NODES:-1}}
-mkdir -p "$CB_DIR"
+mkdir -p "$CB_DIR" "$CB_OUT"
 
 # ── Python packages: user site under the request dir; the image's packages stay visible ──────────
 export PYTHONUSERBASE=$CB_DIR/pyuser

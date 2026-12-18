@@ -6,8 +6,11 @@
 # Slack (the second form tests multi-node):
 #   run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h -- bash clusterbot/env_check.sh
 #   run https://github.com/MikeyShechter/Megatron-LM.git main 16g 1h distributed -- bash clusterbot/env_check.sh
-# With the "checkpoint" option it also tests ClusterBot's continuation: the first attempt writes a
-# checkpoint manifest and exits 75, and the second attempt (CLUSTERBOT_RESUME=1) reports what it finds.
+# To also test ClusterBot's continuation, add the "checkpoint" option AND the argument "continuation":
+#   run ... main 1g 1h checkpoint -- bash clusterbot/env_check.sh continuation
+# The first attempt then writes a checkpoint manifest and exits 75; the second (CLUSTERBOT_RESUME=1) reports.
+# (CLUSTERBOT_CHECKPOINT_DIR is set with or without "checkpoint", so the script can't tell by itself.)
+# Logs of the Megatron runs: outputs/env_check/ (ClusterBot can send them; it refuses files under .cb/).
 #
 # Node 0 prints the full report; the other nodes join the setup, NCCL and Megatron steps.
 # Never prints token values, and never lists $HOME or shared storage (jobs run under a lab account).
@@ -34,7 +37,7 @@ if [[ $NODE == 0 ]]; then
   echo "host=$(hostname)  id: $(id)  pwd=$(pwd)  arch=$(uname -m)  date=$(date -Is)"
   echo "commit: $(git rev-parse --short HEAD 2>/dev/null || echo 'no .git')   pretrain_gpt.py: $([[ -f pretrain_gpt.py ]] && echo yes || echo NO)"
   echo "scontrol in container: $(command -v scontrol || echo no)   srun: $(command -v srun || echo no)"
-  printenv | grep -E '^(SLURM_(JOB_ID|JOB_NODELIST|NODELIST|NNODES|JOB_NUM_NODES|NODEID|PROCID|LOCALID|NTASKS|NTASKS_PER_NODE|GPUS_ON_NODE|CPUS_ON_NODE|JOB_PARTITION|CLUSTER_NAME|TIMELIMIT|JOB_END_TIME)|CLUSTERBOT_|CUDA_VISIBLE_DEVICES|NVIDIA_VISIBLE_DEVICES|PIP_|HOME|TMPDIR)=' \
+  printenv | grep -E '^(SLURM_(JOB_ID|JOB_NODELIST|NODELIST|NNODES|JOB_NUM_NODES|NODEID|PROCID|LOCALID|NTASKS|NTASKS_PER_NODE|GPUS_ON_NODE|CPUS_ON_NODE|JOB_PARTITION|CLUSTER_NAME|TIMELIMIT|JOB_END_TIME)|CLUSTERBOT_[A-Z_]*|CUDA_VISIBLE_DEVICES|NVIDIA_VISIBLE_DEVICES|PIP_[A-Z_]*|HOME|TMPDIR)=' \
     | sed -E 's/^([A-Z_]*(TOKEN|KEY|SECRET|PASS)[A-Z_]*)=.*/\1=<set>/' | sort
 
   sec "2. hardware"
@@ -97,19 +100,29 @@ if [[ $NODE == 0 ]]; then
 fi
 
 [[ $NODE == 0 ]] && sec "8. NCCL"
+# Node 0 shows the results and NCCL's network choice; other nodes show only errors.
+[[ $NODE == 0 ]] && keep='^\[nccl_test\]|^\[launch|NCCL INFO (NET/IB : Using|Using network|NCCL version)|Error|error' \
+                 || keep='Error|error'
 MASTER_PORT=$((MASTER_PORT + 1)) NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,NET bash clusterbot/launch.sh clusterbot/nccl_test.py 2>&1 \
-  | grep -E '^\[nccl_test\]|^\[launch|NCCL INFO (NET/IB : Using|Using network|NCCL version)|Error|error' \
-  | sed -E 's/^[^ ]+ \[[0-9]+\] NCCL INFO/NCCL INFO/' | awk '!seen[$0]++' | head -60
+  | grep -E "$keep" | grep -v ibv_query_port_speed \
+  | sed -E "s/^[^ ]+ \[[0-9]+\] NCCL INFO/NCCL INFO/; s/^/[node $NODE] /" | awk '!seen[$0]++' | head -60
 
 [[ $NODE == 0 ]] && sec "9. Megatron smoke: tiny MoE on mock data; 30 iters straight vs 20 + resume to 30"
 EP=$(( CB_WORLD_SIZE < 8 ? CB_WORLD_SIZE : 8 ))
 SMOKE=$CB_DIR/smoke
+LOGS=$CB_OUT/env_check
+mkdir -p "$LOGS"
 smoke() {  # $1 = run name, $2 = port offset, then extra Megatron args; every node writes its own log
-  local name=$1 off=$2; shift 2
+  local name=$1 off=$2 rc t0=$(date +%s); shift 2
   MASTER_PORT=$((MASTER_PORT + off)) bash clusterbot/launch.sh pretrain_gpt.py --config clusterbot/configs/smoke_moe.yaml \
-    --expert-model-parallel-size "$EP" --train-iters 30 --wandb-save-dir "$SMOKE/wandb" "$@" \
-    > "$CB_DIR/smoke_${name}_node$NODE.log" 2>&1
-  echo $? > "$CB_DIR/smoke_${name}_node$NODE.rc"
+    --expert-model-parallel-size "$EP" --train-iters 30 --wandb-save-dir "$SMOKE/wandb" --distributed-timeout-minutes 4 "$@" \
+    > "$LOGS/smoke_${name}_node$NODE.log" 2>&1
+  rc=$?
+  echo $rc > "$LOGS/smoke_${name}_node$NODE.rc"
+  echo "[node $NODE] smoke $name: exit $rc after $(( $(date +%s) - t0 )) s"
+  # Every node shows its own errors right away, so a failure on any node is visible in the job's stdout.
+  [[ $rc != 0 ]] && grep -E 'Error|error|Traceback' "$LOGS/smoke_${name}_node$NODE.log" | grep -v Warning \
+    | awk '!seen[$0]++' | tail -15 | sed "s/^/[node $NODE]   /"
 }
 t0=$(date +%s)
 smoke straight 2
@@ -117,7 +130,7 @@ smoke first20 3 --save "$SMOKE/ckpt" --load "$SMOKE/ckpt" --exit-interval 20
 smoke resumed 4 --save "$SMOKE/ckpt" --load "$SMOKE/ckpt"
 if [[ $NODE == 0 ]]; then
   # Megatron logs iterations on the last rank, which is on the last node: wait for every node's logs.
-  for i in $(seq 60); do (( $(ls "$CB_DIR"/smoke_resumed_node*.rc 2>/dev/null | wc -l) >= CB_NNODES )) && break; sleep 2; done
+  for i in $(seq 60); do (( $(ls "$LOGS"/smoke_resumed_node*.rc 2>/dev/null | wc -l) >= CB_NNODES )) && break; sleep 2; done
   echo "EP=$EP, world $CB_WORLD_SIZE, 3 runs in $(( $(date +%s) - t0 )) s"
   python clusterbot/smoke_report.py straight first20 resumed
   find "$SMOKE/wandb" -maxdepth 3 -name 'offline-run-*' 2>/dev/null | head -1 | sed 's/^/offline wandb run, e.g.: /'
@@ -144,8 +157,8 @@ EOF
   echo "===== done in $(( $(date +%s) - t_start )) s ====="
 fi
 
-# With the "checkpoint" option: hand over to a second attempt to test continuation.
-if [[ -n ${CLUSTERBOT_CHECKPOINT_DIR:-} ]]; then
+# Continuation test (argument "continuation", run with the "checkpoint" option): hand over to a second attempt.
+if [[ ${1:-} == continuation ]]; then
   if [[ $NODE == 0 ]]; then
     sec "11. continuation test: manifest written, exiting 75"
     echo "attempt 1: job ${SLURM_JOB_ID:-?} on ${SLURM_CLUSTER_NAME:-?} $(hostname) $(date -Is)" > .cb/continuation_marker
@@ -156,3 +169,5 @@ if [[ -n ${CLUSTERBOT_CHECKPOINT_DIR:-} ]]; then
   fi
   exit 75
 fi
+[[ $NODE != 0 ]] && echo "[node $NODE] env check finished"
+exit 0

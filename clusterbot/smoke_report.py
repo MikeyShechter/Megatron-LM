@@ -1,6 +1,6 @@
 """Summarize the Megatron smoke runs of clusterbot/env_check.sh and check that resuming is exact.
 
-python clusterbot/smoke_report.py <run name>...   (reads $CB_DIR/smoke_<name>_node*.log and .rc)
+python clusterbot/smoke_report.py <run name>...   (reads $CB_OUT/env_check/smoke_<name>_node*.log and .rc)
 Compares the per-iteration losses of the runs named "straight" and "resumed" where both logged them.
 """
 
@@ -12,7 +12,7 @@ import sys
 
 ITER = re.compile(r"iteration\s+(\d+)/\s*\d+ \|.*?elapsed time per iteration \(ms\): ([0-9.]+).*?lm loss: ([0-9.E+-]+)")
 NOTE = re.compile(r"loaded checkpoint|successfully saved|Traceback|Error|error:")
-d = os.environ["CB_DIR"]
+d = os.path.join(os.environ["CB_OUT"], "env_check")
 losses = {}
 for name in sys.argv[1:]:
     logs = sorted(glob.glob(f"{d}/smoke_{name}_node*.log"))
