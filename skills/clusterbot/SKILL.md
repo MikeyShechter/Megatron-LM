@@ -39,8 +39,9 @@ HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fi
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
 Requests submitted before the fix keep the old token (184fefa19266). Downloads stay anonymous (`token=False`).
 
-Training job: written 2026-12-19 (`clusterbot/train.sh`), not run yet; the HF upload is not written yet (waits for
-the token fix). Design (user's decisions, 2026-12-18 and 2026-12-19):
+Training job: written 2026-12-19 (`clusterbot/train.sh`). First test, request 184fefa19266 (commit 43256419a, from
+before the upload existed), queued 2026-12-19. The upload to HF (`clusterbot/upload_run.py`) is untested. Design
+(user's decisions, 2026-12-18 and 2026-12-19):
 - Data: public pre-tokenized DCLM, HF dataset `a9lim/dclm-100b-neox` pinned to revision 7466faf (ODC-By;
   GPT-NeoX-20B tokens, EOD 0; one uint32 stream in 2^28-token (1 GiB) shards `train.NNNN.bin`, plus a held-out
   100M-token `val.bin`). `clusterbot/prepare_dclm.py` downloads the first ceil(train tokens / 2^28) + 1 shards
@@ -48,13 +49,19 @@ the token fix). Design (user's decisions, 2026-12-18 and 2026-12-19):
   writes a Megatron `.idx` per file that reads it as ONE int32 sequence (ids < 2^31). Megatron cuts the stream
   into consecutive samples and shuffles them (the source is already shuffled by document). Validation: val.bin;
   no test split.
-- Logging: offline wandb (project megatron-moe-clusterbot) plus the plain Megatron log, in `outputs/train/`; to be
-  uploaded to HF at the end.
+- Logging: offline wandb (project megatron-moe-clusterbot) plus the plain Megatron log, in `outputs/train/`;
+  uploaded with the final weights.
 - Checkpoints: resume inside a request through ClusterBot's continuation, with no HF upload in between. At the end,
   upload to HF only the final checkpoint's model weights (bf16, no optimizer state): ~4 GB for the 2048-expert
   every2 config (~1.9B parameters; a full checkpoint would be ~19 GB). HF storage is limited: no pre-decay or full
   checkpoints unless the user asks (user, 2026-12-19). `clusterbot/export_weights.py` writes that weights-only
   checkpoint (DCP subset; whether Megatron can load it back is untested).
+- Upload: node 0 of the last attempt installs huggingface_hub 2.6 (buckets; the image has 1.33) into a separate
+  `--target` dir and runs `clusterbot/upload_run.py`: private HF bucket `MikeyShechter/clusterbot-runs` (user's
+  choice: private, 2026-12-19), folder `<YY-MM-DD>-<config>-<first Slurm job>` with `final_weights/`, `train/`
+  (logs, offline wandb), `config.yaml`, `command.txt`. A bucket, not a model repo, because deleting from a bucket
+  frees the storage at once (a repo keeps deleted files in its history). Download runs and delete them from the
+  bucket with the download-checkpoints-and-clean-hf skill, so HF storage stays under its limit.
 - Continuation in `train.sh`: Megatron saves to and loads from `/checkpoint` with `--exit-signal-handler
   --exit-signal SIGUSR1`; the script forwards SIGUSR1 to Megatron and keeps torchrun, launch.sh and the log pipe
   ignoring it (its default action would kill them). Node 0 keeps the manifest at the latest saved iteration (so a
@@ -198,8 +205,9 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
 - `launch.sh <script.py> [args]`: torchrun on all GPUs of all nodes. `requirements.txt`: extra pinned packages.
 - `env_check.sh`, `nccl_test.py`, `configs/smoke_moe.yaml`: the environment check (report, NCCL bandwidth, tiny
   Megatron MoE run with save and resume, HF download speed).
-- `train.sh <config> [overrides]`, `prepare_dclm.py`, `export_weights.py`, `configs/2048_experts_every2.yaml`: the
-  training job (see "Status").
+- `train.sh <config> [overrides]`, `prepare_dclm.py`, `export_weights.py`, `upload_run.py`,
+  `configs/2048_experts_every2.yaml`: the training job (see "Status"). `hf_runs.py`: download runs from the HF
+  bucket and delete them there (runs on the login node; skill download-checkpoints-and-clean-hf).
 
 - `estimate <N>g <H>h [options]` predicts queue time without running; `storage` shows worker disk usage;
   `status <ID>` and `cancel <ID>` act on a request. `approve <ID>` only starts runs ClusterBot drafted itself; our

@@ -10,7 +10,9 @@
 #    limit makes it save and exit (as do --exit-interval and --exit-duration-in-mins). Node 0 also keeps
 #    ClusterBot's manifest at the latest saved iteration, so a TIMEOUT continues from there too.
 # 3. Node 0 decides and the other nodes exit with the same code (Slurm cancels the step when one node fails):
-#    training finished ("done" marker) -> 0, after exporting the final weights to $CKPT/final_weights;
+#    training finished ("done" marker) -> 0, after exporting the final weights to $CKPT/final_weights and
+#    uploading them with the logs and offline wandb to the private HF bucket MikeyShechter/clusterbot-runs,
+#    folder <date>-<config>-<first Slurm job> (clusterbot/upload_run.py);
 #    a newer checkpoint than at the start of this attempt -> 75 (continue); otherwise -> 1.
 # Logs: outputs/train/attempt<N>_node<M>.log (full) and outputs/train/wandb (offline). The job's stdout shows
 # iteration, validation, checkpoint and error lines.
@@ -38,6 +40,8 @@ log "attempt $ATTEMPT, resume=${CLUSTERBOT_RESUME:-0}, job ${SLURM_JOB_ID:-?} on
 
 # ── 1. Data ──────────────────────────────────────────────────────────────────────────────────────
 if [[ $CB_NODE == 0 ]]; then
+  # The run's folder name in the HF bucket, fixed by the first attempt: <date>-<config>-<first Slurm job>.
+  [[ -f $CB_DIR/run_name ]] || echo "$(date -u +%y-%m-%d)-$(basename "$CONFIG" .yaml)-${SLURM_JOB_ID:-0}" > "$CB_DIR/run_name"
   if [[ ! -f $DATA/train_paths.txt ]]; then
     python clusterbot/prepare_dclm.py "$DATA" "$CONFIG" "$@" || { log "data preparation FAILED"; exit_all 1; exit 1; }
   fi
@@ -82,7 +86,11 @@ it=$(latest)
 if [[ -f $CKPT/done ]]; then
   log "training finished at iteration $it"
   exit_all 0
-  python clusterbot/export_weights.py "$CKPT" "$CKPT/final_weights"
+  python clusterbot/export_weights.py "$CKPT" "$CKPT/final_weights" || exit 1
+  # Upload to the private HF bucket (clusterbot/upload_run.py), with huggingface_hub 2.6 kept apart from the image's.
+  python -m pip install -q --target "$CB_DIR/hf_hub_2.6" "huggingface_hub==2.6.0" || exit 1
+  PYTHONPATH=$CB_DIR/hf_hub_2.6 python clusterbot/upload_run.py "$(cat "$CB_DIR/run_name")" "$CONFIG" \
+    "$CKPT/final_weights" "$LOGS" "$@"
   exit $?
 elif (( it > start_it )); then
   write_manifest "$it"

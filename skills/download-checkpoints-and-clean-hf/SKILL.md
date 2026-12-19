@@ -1,0 +1,55 @@
+---
+name: download-checkpoints-and-clean-hf
+description: Download finished ClusterBot runs (final weights, Megatron logs, offline wandb) from the user's private Hugging Face bucket MikeyShechter/clusterbot-runs to the Technion login node, then delete them from the bucket so HF storage stays under its limit. One script, clusterbot/hf_runs.py (list, download, clean). Use it whenever the user asks to download, fetch or pull ClusterBot runs, checkpoints or weights, to clean, free or empty HF storage or the bucket, asks how full HF is, or a ClusterBot training run has just uploaded its results.
+---
+
+# download-checkpoints-and-clean-hf: HF bucket → local copy → delete from HF
+
+Every ClusterBot training run that finishes uploads one folder to the private HF bucket
+`MikeyShechter/clusterbot-runs` (`clusterbot/train.sh` → `clusterbot/upload_run.py`):
+
+| Path in the bucket | What |
+|---|---|
+| `<run>/final_weights/` | weights-only Megatron checkpoint of the last iteration (~4 GB for the base config) |
+| `<run>/train/` | Megatron logs per attempt and node (`attempt<N>_node<M>.log`), offline wandb runs (`wandb/`) |
+| `<run>/config.yaml`, `<run>/command.txt` | the config, train.sh's arguments, cluster and last Slurm job |
+
+`<run>` is `<YY-MM-DD>-<config name>-<first Slurm job ID>`. HF storage is limited (user, 2026-12-19), so runs
+should not stay in the bucket: download them here, then delete them there. The bucket is not versioned, so a
+deleted file frees its storage at once.
+
+## Setup (once)
+
+- The script needs `huggingface_hub` 2.6 (buckets), installed in `~/hf_tools` (venv on this machine, created
+  2026-12-19). The repo's other Pythons here don't have it.
+- It uses the locally saved HF login. If a command fails with an authentication or 401 error, ask the user to run
+  `~/hf_tools/bin/hf auth login` themselves (with a token that can write to their buckets). Never ask for the token,
+  print it or put it in a file yourself.
+
+## Commands (from the repo root)
+
+```bash
+P=~/hf_tools/bin/python
+$P clusterbot/hf_runs.py list                     # bucket size; each run: size, files, local copy complete or not
+$P clusterbot/hf_runs.py download <run> [<run>]   # or --all; to ~/research/clusterbot-runs/<run>
+$P clusterbot/hf_runs.py clean <run> [<run>]      # or --all; deletes from the bucket
+```
+
+- `download` copies only new or changed files, then compares every file's size with the bucket's. A ~4 GB run
+  takes a few minutes; run several runs in the background if needed.
+- `clean` deletes a run from the bucket only when its local copy has every file at the bucket's size; otherwise it
+  says so and leaves the run. `clean --all` deletes every fully downloaded run and skips the rest silently.
+- `--dest DIR` changes the local root (default `~/research/clusterbot-runs`). `clean` must get the same `--dest`
+  as `download`, since that is where it looks for the local copy.
+
+## Workflow
+
+1. `list`. Show the user the bucket size and the runs.
+2. `download` the runs the user wants (all of them, unless they say otherwise). Check that each one says
+   `complete`.
+3. `clean` those runs. Deleting from HF can't be undone: when the user asked to download and clean, that is the
+   go-ahead for the runs that downloaded completely. If they only asked to download, ask before cleaning.
+4. Report: runs downloaded (local path), runs deleted, bucket size before and after.
+
+Never delete a run that is still being uploaded (a job that just finished may take a few minutes): when a run's
+ClusterBot request has not reported COMPLETED yet, leave it.
