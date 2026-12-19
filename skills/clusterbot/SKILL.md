@@ -38,16 +38,30 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
 Blocked: inside jobs `HF_TOKEN` authenticates as `idob8`, not `MikeyShechter` (see Secrets). Until the advisor
 fixes it: no HF writes from jobs, and downloads go anonymous (`token=False`).
 
-Not built yet: the Megatron training job. Its plan (user's decisions, 2026-12-18 and 2026-12-19):
-- Data: public pre-tokenized DCLM, candidate HF dataset `a9lim/dclm-100b-neox` (ODC-By; GPT-NeoX-20B tokens, EOD 0;
-  uint32 stream in 2^28-token shards, `train.docs.npy` with document starts, a separate 100M-token `val.bin`).
-  Downloaded per request (no storage shared across clusters). Each shard needs a small Megatron `.idx` (dtype
-  int32 reads the uint32 tokens unchanged, since all ids are < 2^31).
-- Logging: offline wandb plus the plain Megatron log, uploaded to HF at the end.
+Training job: written 2026-12-19 (`clusterbot/train.sh`), not run yet; the HF upload is not written yet (waits for
+the token fix). Design (user's decisions, 2026-12-18 and 2026-12-19):
+- Data: public pre-tokenized DCLM, HF dataset `a9lim/dclm-100b-neox` pinned to revision 7466faf (ODC-By;
+  GPT-NeoX-20B tokens, EOD 0; one uint32 stream in 2^28-token (1 GiB) shards `train.NNNN.bin`, plus a held-out
+  100M-token `val.bin`). `clusterbot/prepare_dclm.py` downloads the first ceil(train tokens / 2^28) + 1 shards
+  and val.bin per request (no storage shared across clusters; 13 GiB for 6000 iterations), anonymously, and
+  writes a Megatron `.idx` per file that reads it as ONE int32 sequence (ids < 2^31). Megatron cuts the stream
+  into consecutive samples and shuffles them (the source is already shuffled by document). Validation: val.bin;
+  no test split.
+- Logging: offline wandb (project megatron-moe-clusterbot) plus the plain Megatron log, in `outputs/train/`; to be
+  uploaded to HF at the end.
 - Checkpoints: resume inside a request through ClusterBot's continuation, with no HF upload in between. At the end,
   upload to HF only the final checkpoint's model weights (bf16, no optimizer state): ~4 GB for the 2048-expert
   every2 config (~1.9B parameters; a full checkpoint would be ~19 GB). HF storage is limited: no pre-decay or full
-  checkpoints unless the user asks (user, 2026-12-19).
+  checkpoints unless the user asks (user, 2026-12-19). `clusterbot/export_weights.py` writes that weights-only
+  checkpoint (DCP subset; whether Megatron can load it back is untested).
+- Continuation in `train.sh`: Megatron saves to and loads from `/checkpoint` with `--exit-signal-handler
+  --exit-signal SIGUSR1`; the script forwards SIGUSR1 to Megatron and keeps torchrun, launch.sh and the log pipe
+  ignoring it (its default action would kill them). Node 0 keeps the manifest at the latest saved iteration (so a
+  TIMEOUT also continues) and decides the exit code for all nodes: `done` marker -> export, 0; newer checkpoint
+  than at the attempt's start -> 75; else 1. Untested: whether Slurm's SIGUSR1 reaches the job (the first test
+  forces the continuation with `--exit-interval` instead).
+- Base config: `clusterbot/configs/2048_experts_every2.yaml` = JSC's `configs/2048_experts_fd_base.yaml` as flat keys
+  minus data paths, split and save_pre_decay, EP 16 for 2 x 8 B200. Experiments copy it and change only their keys.
 
 ## What we know about ClusterBot's clusters
 
@@ -183,6 +197,8 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
 - `launch.sh <script.py> [args]`: torchrun on all GPUs of all nodes. `requirements.txt`: extra pinned packages.
 - `env_check.sh`, `nccl_test.py`, `configs/smoke_moe.yaml`: the environment check (report, NCCL bandwidth, tiny
   Megatron MoE run with save and resume, HF download speed).
+- `train.sh <config> [overrides]`, `prepare_dclm.py`, `export_weights.py`, `configs/2048_experts_every2.yaml`: the
+  training job (see "Status").
 
 - `estimate <N>g <H>h [options]` predicts queue time without running; `storage` shows worker disk usage;
   `status <ID>` and `cancel <ID>` act on a request. `approve <ID>` only starts runs ClusterBot drafted itself; our
@@ -197,9 +213,11 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
     `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h checkpoint gpu-model B200 -- bash clusterbot/env_check.sh continuation`
     Continuation verified 2026-12-18 (request d99f6fbe6001): attempt 2 started ~1.5 min after attempt 1 exited 75,
     on the same node, with `CLUSTERBOT_ATTEMPT=2`, `CLUSTERBOT_RESUME=1`, and `/work` and `/checkpoint` intact.
-  - Megatron training: not set up yet. It depends on the env check's answers (Python/PyTorch/TE versions in the
-    image, internet access, user and mounts), plus getting the DCLM data there (downloaded per request) and the
-    outputs (final checkpoint, logs, offline wandb) back through HF.
+  - Megatron training (needs the user's yes on the exact command). Full run of the base config:
+    `run https://github.com/MikeyShechter/Megatron-LM.git main 16g 8h distributed checkpoint gpu-model B200 cpus 32 mem 256G -- bash clusterbot/train.sh clusterbot/configs/2048_experts_every2.yaml`
+    First test, 600 iterations with one forced continuation (exit at 400, resume, finish, export):
+    `run https://github.com/MikeyShechter/Megatron-LM.git main 16g 2h distributed checkpoint gpu-model B200 cpus 32 mem 256G -- bash clusterbot/train.sh clusterbot/configs/2048_experts_every2.yaml --train-iters 600 --lr-wsd-decay-iters 171 --exit-interval 400`
+    `--exit-interval` must not divide `--train-iters`: Megatron's exit at the last iteration skips the `done` marker.
 
 ## Following a request
 
