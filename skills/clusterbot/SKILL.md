@@ -33,7 +33,8 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
   30 give the same training (4664061435df; one logged loss differs, see "Resume exactness").
 - Continuation: a job that writes the manifest and exits 75 gets a new allocation on the same node ~1.5 min later,
   with `/work` and `/checkpoint` intact (d99f6fbe6001).
-- Queue waits: 1 GPU 2-25 min; 2 nodes ~1 h.
+- Queue waits: 1 GPU 2-50 min; 2 nodes ~1 h on 2026-12-18, but the 2-node test 184fefa19266 (16g 2h checkpoint)
+  was still PENDING after 9 h on 2026-12-19.
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
