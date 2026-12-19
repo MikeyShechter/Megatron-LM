@@ -35,8 +35,9 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
   with `/work` and `/checkpoint` intact (d99f6fbe6001).
 - Queue waits: 1 GPU 2-25 min; 2 nodes ~1 h.
 
-Blocked: inside jobs `HF_TOKEN` authenticates as `idob8`, not `MikeyShechter` (see Secrets). Until the advisor
-fixes it: no HF writes from jobs, and downloads go anonymous (`token=False`).
+HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). The advisor fixed it on 2026-12-19
+and verified `MikeyShechter` on svg-1 directly; not yet verified end to end through our Slack app (the env check
+prints the HF account). Until verified: no HF writes from jobs. Downloads stay anonymous (`token=False`).
 
 Training job: written 2026-12-19 (`clusterbot/train.sh`), not run yet; the HF upload is not written yet (waits for
 the token fix). Design (user's decisions, 2026-12-18 and 2026-12-19):
@@ -165,12 +166,12 @@ Secrets
   `~/.clusterbot-secrets/hf_token-<member ID>` (dir 0700, file 0600) on the cluster account. ClusterBot mounts it
   read-only and exports `HF_TOKEN` in GPU and 0g jobs. The member ID must be U08STG4UJES (ClusterBot guessed
   U0AEHRE7VRU once, which is not ours: the advisor must check the bot-to-member mapping for our bot).
-- PROBLEM (2026-12-18): in requests a7ebfd91f524, d99f6fbe6001 and 4664061435df (all svg-1) `HF_TOKEN`
-  authenticated as HF user `idob8`, not `MikeyShechter`, although the advisor checked that our member file is ours.
-  ClusterBot can't tell which file was loaded (the job log's first line, "HF [redacted]", is the runner's
-  "HF token: loaded"). The advisor must check: `<state_dir>/jobs.sqlite3` -> request's host; there the staged
-  `plan.json`'s `hf_token_member` (U08STG4UJES = member file; absent = shared `hf_token` fallback). Until fixed,
-  never write to HF from a job: it would act as someone else.
+- FIXED 2026-12-19: requests a7ebfd91f524, d99f6fbe6001 and 4664061435df (all svg-1) authenticated as HF user
+  `idob8`: their plans had no `hf_token_member`, because ClusterBot did not map our Slack app to our member ID, so
+  the runner loaded the shared `hf_token` (Ido's). The advisor fixed the mapping (our app -> U08STG4UJES), and
+  senders ClusterBot can't identify no longer get the shared token. Requests submitted before the fix keep their
+  old setup (e.g. 184fefa19266). ClusterBot can now tell a user their linked Slack member ID. Until a job through
+  our app shows `MikeyShechter`, never write to HF from a job.
 - No supported way to pass `WANDB_API_KEY`: use offline wandb and upload the run dir to HF.
 
 ClusterBot runs are compared only with other ClusterBot runs (user, 2026-12-18), so data and configs there do not
