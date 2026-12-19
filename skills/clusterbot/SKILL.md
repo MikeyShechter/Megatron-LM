@@ -21,6 +21,34 @@ server checks the 12-hex ID and the path). Use it for every status check and out
 registered at user scope (`claude mcp get clusterbot`). Shalev's original job scripts for his Learned_STE repo
 (CIFAR/C4, Hugging Face data and output bucket) are in `~/clusterbot-mcp/reference/` for reference.
 
+## Status (keep current)
+
+Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details in the sections below):
+- Container and Python: the fixed NGC image has everything except Muon's package (`emerging-optimizers`), which
+  `clusterbot/env.sh` installs in under a minute (a7ebfd91f524).
+- Internet from jobs: PyPI, GitHub, Hugging Face, wandb and download.pytorch.org.
+- Multi-node, 16 GPUs as 2 x 8: all-reduce 377 GB/s bus bandwidth across the nodes, 658 GB/s inside one
+  (4664061435df).
+- Megatron: a tiny MoE (Muon, EP 8) trains, saves and resumes on 16 GPUs. Straight 30 iterations vs 20 + resume to
+  30 give the same training (4664061435df; one logged loss differs, see "Resume exactness").
+- Continuation: a job that writes the manifest and exits 75 gets a new allocation on the same node ~1.5 min later,
+  with `/work` and `/checkpoint` intact (d99f6fbe6001).
+- Queue waits: 1 GPU 2-25 min; 2 nodes ~1 h.
+
+Blocked: inside jobs `HF_TOKEN` authenticates as `idob8`, not `MikeyShechter` (see Secrets). Until the advisor
+fixes it: no HF writes from jobs, and downloads go anonymous (`token=False`).
+
+Not built yet: the Megatron training job. Its plan (user's decisions, 2026-12-18 and 2026-12-19):
+- Data: public pre-tokenized DCLM, candidate HF dataset `a9lim/dclm-100b-neox` (ODC-By; GPT-NeoX-20B tokens, EOD 0;
+  uint32 stream in 2^28-token shards, `train.docs.npy` with document starts, a separate 100M-token `val.bin`).
+  Downloaded per request (no storage shared across clusters). Each shard needs a small Megatron `.idx` (dtype
+  int32 reads the uint32 tokens unchanged, since all ids are < 2^31).
+- Logging: offline wandb plus the plain Megatron log, uploaded to HF at the end.
+- Checkpoints: resume inside a request through ClusterBot's continuation, with no HF upload in between. At the end,
+  upload to HF the final checkpoint and the WSD pre-decay checkpoint (`save_pre_decay`, as on JSC). Estimated size
+  for the 2048-expert every2 config: ~1.9B parameters, ~19 GB per full checkpoint (bf16 weights, fp32 main weights
+  and Muon momentum), so ~40 GB per run.
+
 ## What we know about ClusterBot's clusters
 
 Keep this section current: whenever ClusterBot, the advisor or a job's log tells us something new, edit it here.
@@ -123,7 +151,8 @@ Secrets
   `~/.clusterbot-secrets/hf_token-<member ID>` (dir 0700, file 0600) on the cluster account. ClusterBot mounts it
   read-only and exports `HF_TOKEN` in GPU and 0g jobs. The member ID must be U08STG4UJES (ClusterBot guessed
   U0AEHRE7VRU once, which is not ours: the advisor must check the bot-to-member mapping for our bot).
-- PROBLEM (2026-12-18): in request a7ebfd91f524 `HF_TOKEN` authenticated as HF user `idob8`, not `MikeyShechter`.
+- PROBLEM (2026-12-18): in requests a7ebfd91f524, d99f6fbe6001 and 4664061435df (all svg-1) `HF_TOKEN`
+  authenticated as HF user `idob8`, not `MikeyShechter`, although the advisor checked that our member file is ours.
   ClusterBot can't tell which file was loaded (the job log's first line, "HF [redacted]", is the runner's
   "HF token: loaded"). The advisor must check: `<state_dir>/jobs.sqlite3` -> request's host; there the staged
   `plan.json`'s `hf_token_member` (U08STG4UJES = member file; absent = shared `hf_token` fallback). Until fixed,
