@@ -45,9 +45,9 @@ Not built yet: the Megatron training job. Its plan (user's decisions, 2026-12-18
   int32 reads the uint32 tokens unchanged, since all ids are < 2^31).
 - Logging: offline wandb plus the plain Megatron log, uploaded to HF at the end.
 - Checkpoints: resume inside a request through ClusterBot's continuation, with no HF upload in between. At the end,
-  upload to HF the final checkpoint and the WSD pre-decay checkpoint (`save_pre_decay`, as on JSC). Estimated size
-  for the 2048-expert every2 config: ~1.9B parameters, ~19 GB per full checkpoint (bf16 weights, fp32 main weights
-  and Muon momentum), so ~40 GB per run.
+  upload to HF only the final checkpoint's model weights (bf16, no optimizer state): ~4 GB for the 2048-expert
+  every2 config (~1.9B parameters; a full checkpoint would be ~19 GB). HF storage is limited: no pre-decay or full
+  checkpoints unless the user asks (user, 2026-12-19).
 
 ## What we know about ClusterBot's clusters
 
