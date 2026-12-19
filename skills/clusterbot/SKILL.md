@@ -35,9 +35,9 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
   with `/work` and `/checkpoint` intact (d99f6fbe6001).
 - Queue waits: 1 GPU 2-25 min; 2 nodes ~1 h.
 
-HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). The advisor fixed it on 2026-12-19
-and verified `MikeyShechter` on svg-1 directly; not yet verified end to end through our Slack app (the env check
-prints the HF account). Until verified: no HF writes from jobs. Downloads stay anonymous (`token=False`).
+HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
+verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
+Requests submitted before the fix keep the old token (184fefa19266). Downloads stay anonymous (`token=False`).
 
 Training job: written 2026-12-19 (`clusterbot/train.sh`), not run yet; the HF upload is not written yet (waits for
 the token fix). Design (user's decisions, 2026-12-18 and 2026-12-19):
@@ -156,8 +156,8 @@ Container and files
 - ClusterBot only sends files at non-hidden paths: "Send outputs/env_check/smoke_straight_node1.log for request
   <ID>" works for `outputs/...`, but it refuses anything under `.cb/`. Jobs write logs to `outputs/` (`$CB_OUT`).
 - Internet from compute nodes: PyPI, GitHub, Hugging Face, api.wandb.ai and download.pytorch.org all reachable
-  (svg-1, hel). HF download of a 1 GiB DCLM shard: 141-227 MiB/s with a token, 33 MiB/s anonymous (rate
-  limited). HF also warned that the token's account (idob8) is near its egress quota.
+  (svg-1, hel). HF download of a 1 GiB DCLM shard: 141-227 MiB/s with a token, anonymous 33 MiB/s on 2026-12-18
+  but 249 MiB/s on 2026-12-19 (8a3b3a6df4be), so the anonymous rate limit varies.
 
 Secrets
 - `HF_TOKEN`: installed 2026-12-18; the advisor verified it authenticates as `MikeyShechter` on 10 clusters. Not on
@@ -170,8 +170,8 @@ Secrets
   `idob8`: their plans had no `hf_token_member`, because ClusterBot did not map our Slack app to our member ID, so
   the runner loaded the shared `hf_token` (Ido's). The advisor fixed the mapping (our app -> U08STG4UJES), and
   senders ClusterBot can't identify no longer get the shared token. Requests submitted before the fix keep their
-  old setup (e.g. 184fefa19266). ClusterBot can now tell a user their linked Slack member ID. Until a job through
-  our app shows `MikeyShechter`, never write to HF from a job.
+  old setup (e.g. 184fefa19266). ClusterBot can now tell a user their linked Slack member ID. Verified with env
+  check 8a3b3a6df4be (2026-12-19): `MikeyShechter`. Never write to HF from a request submitted before the fix.
 - No supported way to pass `WANDB_API_KEY`: use offline wandb and upload the run dir to HF.
 
 ClusterBot runs are compared only with other ClusterBot runs (user, 2026-12-18), so data and configs there do not
