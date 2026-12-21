@@ -93,7 +93,8 @@ GB200 results (each one allocation, ~1 h, exit 0; data 13.4 GiB in 11-18 s despi
 3.3778, MaxVio last 5 1.29, 494 ms/it, wandb yfytf8yy; ID 27b83b10f7dc (Slurm 10346542) val 3.2376, pre-decay
 3.3773, MaxVio last 5 1.58, 441 ms/it, wandb wnsav0bl (B200 ID: 3.2340); QC detach 39b78467a741 (Slurm 10346561)
 val 3.2481, pre-decay 3.3920, MaxVio last 5 0.81, 504 ms/it, wandb n20i3two (Jupiter every1 QC λ0.1, 5 seeds:
-3.2349-3.2505, MaxVio 0.76-0.85). Same configs on B200: aux 3.2512, QB 3.2373, so the machine
+3.2349-3.2505, MaxVio 0.76-0.85). QC attached aa75625907cf (Slurm 10346626) val 3.2456, pre-decay 3.3857, MaxVio
+last 5 0.83, 541 ms/it, wandb ijcmm82i (no every1 attached run on Jupiter). All six GB200 runs done 2026-12-21. Same configs on B200: aux 3.2512, QB 3.2373, so the machine
 moves val loss by ~0.005, about a seed's spread.
 DeepSeek on GB200 (a73d93b51128): allocation 1 (Slurm 10344461) started 18:49, ended after its checkpoint at 1200,
 and allocation 2 (Slurm 10348565) resumed from 1200 at 19:14 (~25 min for ~1200 iterations: fits a 10-min hang
