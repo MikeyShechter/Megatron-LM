@@ -1,0 +1,88 @@
+# QC, detached threshold (the paper's QC), post, mass normalization, exact margin, lambda 0.1, at E=2048/K=2 with an MoE layer in every layer (user, 2026-12-21: every1 is the paper setting;
+# the five baselines with the best settings from the Jupiter runs). Copy of
+# clusterbot/configs/2048_experts_every2.yaml; changed: moe_layer_freq 2 -> 1 and the method keys, as in
+# JSC's configs/2048_experts_every1.yaml, its QC entry (run as79yglq).
+tokenizer_type: NullTokenizer
+vocab_size: 50277             # GPT-NeoX tokenizer vocab size; data is already tokenized.
+padded_vocab_size: 50304
+null_tokenizer_eod_id: 0      # GPT-NeoX <|endoftext|>
+null_tokenizer_pad_id: -1     # no pad token in the pretokenized stream
+save_only_latest: true
+
+num_layers: 12
+hidden_size: 768
+num_attention_heads: 6
+disable_bias_linear: true
+seq_length: 1024
+max_position_embeddings: 1024
+squared_relu: true
+moe_layer_freq: 1
+ffn_hidden_size: 768
+num_experts: 2048
+moe_router_topk: 2
+moe_grouped_gemm: true
+moe_token_dispatcher_type: alltoall
+moe_ffn_hidden_size: 384      # same per-expert shape as the 256-expert configuration
+moe_latent_size: 192
+moe_router_dtype: fp32
+moe_use_global_lb: true
+moe_router_score_function: softmax
+moe_learnable_bias_type: none
+moe_router_load_balancing_type: quantile_correction_ste
+moe_aux_loss_coeff: 0.1
+moe_router_enable_expert_bias: false
+moe_router_bias_update_type: sign
+moe_router_bias_update_rate: 0.001
+moe_router_bias_derivative_rate: 0.0
+moe_router_expert_bias_post_softmax: false
+moe_quantile_estimator: exact
+moe_load_balance_ste_detach_threshold: true
+moe_load_balance_ste_mass_normalized: true
+moe_load_balance_ste_post_activation: true
+quantile_correction_exact_margin: true
+load_balance_ste_width: 0.0
+load_balance_ste_type: rect
+moe_ste_rect_poistion: topk
+moe_balance_update_rate: 0.0
+moe_balance_update_start_iter: 300
+
+optimizer: muon
+muon_scale_mode: shape_scaling
+muon_nesterov: true
+muon_momentum: 0.95
+lr: 0.02
+decoupled_lr: 0.002           # LR of the embedding and output layers
+min_lr: 1.0e-6
+weight_decay: 0.0
+clip_grad: 1.0
+adam_beta1: 0.9
+adam_beta2: 0.95
+lr_decay_style: WSD
+lr_warmup_iters: 0
+lr_wsd_decay_iters: 1714      # decay starts at iteration 4286
+lr_wsd_decay_style: linear
+micro_batch_size: 64          # 64 sequences/GPU; one microbatch per optimizer step on 8 GPUs.
+global_batch_size: 512
+train_iters: 6000
+bf16: true
+seed: 1000
+deterministic_mode: true     # kept for now (user, 2026-12-21); it rules out fused attention and fused cross-entropy
+attention_backend: unfused
+cross_entropy_loss_fusion: false
+# Run-time settings decided in the large-scale plan: same algorithm, losses may differ numerically (user, 2026-12-21).
+muon_ns_batch_size: 1024      # batched Newton-Schulz over same-shape matrices
+moe_stacked_experts: true     # local experts as one stacked tensor per linear, one torch._grouped_mm
+moe_fused_sort_chunks: true   # TE's fused sort by local expert after/before the all-to-all (not moe_permute_fusion)
+overlap_grad_reduce: true
+async_save: true              # needs the persistent worker; mcore = Megatron's own async saver
+use_persistent_ckpt_worker: true
+async_strategy: mcore
+tensor_model_parallel_size: 1
+pipeline_model_parallel_size: 1
+expert_model_parallel_size: 8 # One EP group across the node's 8 GPUs; 256 local experts/GPU.
+eval_interval: 150
+eval_iters: 20
+save_interval: 150
+log_interval: 10
+wandb_project: megatron-moe-clusterbot
+log_timers_to_tensorboard: true
