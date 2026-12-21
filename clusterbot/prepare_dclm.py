@@ -11,7 +11,8 @@ bytes read unchanged). Megatron then cuts the stream into consecutive samples an
 source is already shuffled at the document level, so no document boundaries are needed.
 
 Downloads ceil(train tokens / 2^28) + 1 shards (train tokens = train_iters x global_batch_size x seq_length),
-anonymously: HF counts a token's downloads against its account. Writes <out dir>/train_paths.txt last, with the
+with the job's HF_TOKEN (the user's account; user 2026-12-21, after HF warned that the cluster IP's anonymous
+downloads were near their quota); without one, anonymously. Writes <out dir>/train_paths.txt last, with the
 --train-data-path value (equal weights); its presence marks the data as ready.
 """
 
@@ -48,7 +49,7 @@ def main():
 
     t0 = time.time()
     snapshot_download(REPO, repo_type="dataset", revision=REVISION, local_dir=out, allow_patterns=names,
-                      max_workers=8, token=False)
+                      max_workers=8)
     gib = sum(os.path.getsize(os.path.join(out, n)) for n in names) / 2**30
     print(f"[prepare_dclm] downloaded {gib:.1f} GiB in {time.time() - t0:.0f} s")
 

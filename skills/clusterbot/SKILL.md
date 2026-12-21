@@ -65,7 +65,8 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
   and printed nothing. No checkpoint yet (the first save comes after that eval), so train.sh exited 1 and cleaned up.
   The `FileNotFoundError ... /tmp/cb-<job>-0/pymp-*/listener-*` lines after it are the shutdown of the killed
   processes, not the cause. Cause unknown: aux and QB passed the same eval, and no DeepSeek-only collective was
-  found in the eval path. The NCCL flight-recorder dump went to the node's /tmp, out of reach.
+  found in the eval path. The NCCL flight-recorder dump went to the node's /tmp, out of reach (train.sh writes it
+  to `outputs/` since 2026-12-21, see "Hang and crash records").
 
 GB200 (hsg-vs-1, Slurm cluster oci-hsg-cs-001; user 2026-12-21: move there if its checks pass, since it is usually
 much freer, see "Load history"): env check f160a3f24d5d (commit 2211e9830, 8g 1h distributed = 2 x 4 GB200, nodes
@@ -75,8 +76,8 @@ nvl72104-T[08,17], started ~2 min after posting) passed in 261 s. aarch64; GB200
 svg-1; emerging-optimizers installed in 13 s. NCCL across the 2 nodes (NVLink in the NVL72 rack): 1 GB all-reduce
 663 GB/s busbw over 8 GPUs vs 644 inside one node. Tiny MoE (EP 8): straight vs 20 + resume to 30 identical except
 the logged loss of iteration 22, as on B200; ~49 ms/it. HF: account MikeyShechter; anonymous 1 GiB shard 139 MiB/s,
-with HF's warning that this IP's anonymous downloads near their 30-day quota (prepare_dclm.py downloads
-anonymously). GB200 takes whole 4-GPU nodes only ("minimum 4 per node"), so 8 GPUs = `8g ... distributed`.
+with HF's warning that this IP's anonymous downloads near their 30-day quota (prepare_dclm.py downloaded
+anonymously then; it uses the job's HF token since 2026-12-21). GB200 takes whole 4-GPU nodes only ("minimum 4 per node"), so 8 GPUs = `8g ... distributed`.
 Base check 684ca9644099 (`env_check.sh base`, 2 x 4 GB200, commit 04a8d4e28) passed in 238 s: 331 ms/it median at
 global batch 512 (B200: 341), peak 75.7 GB allocated after iteration 1 (B200: 75.6), async saves at 20, 25, 30,
 `done` written, resume identical except the logged loss of iteration 22.
@@ -90,7 +91,9 @@ GB200 results (each one allocation, ~1 h, exit 0; data 13.4 GiB in 11-18 s despi
 17 files uploaded, one more than on B200: node 1's log): aux 270928f446fd (Slurm 10344408) val 3.2462, pre-decay
 3.3861, MaxVio last 5 1.47, 441 ms/it, wandb xnokza6e; QB EQB 62d2f92a5f7b (Slurm 10344278) val 3.2389, pre-decay
 3.3778, MaxVio last 5 1.29, 494 ms/it, wandb yfytf8yy; ID 27b83b10f7dc (Slurm 10346542) val 3.2376, pre-decay
-3.3773, MaxVio last 5 1.58, 441 ms/it, wandb wnsav0bl (B200 ID: 3.2340). Same configs on B200: aux 3.2512, QB 3.2373, so the machine
+3.3773, MaxVio last 5 1.58, 441 ms/it, wandb wnsav0bl (B200 ID: 3.2340); QC detach 39b78467a741 (Slurm 10346561)
+val 3.2481, pre-decay 3.3920, MaxVio last 5 0.81, 504 ms/it, wandb n20i3two (Jupiter every1 QC λ0.1, 5 seeds:
+3.2349-3.2505, MaxVio 0.76-0.85). Same configs on B200: aux 3.2512, QB 3.2373, so the machine
 moves val loss by ~0.005, about a seed's spread.
 DeepSeek on GB200 (a73d93b51128): allocation 1 (Slurm 10344461) started 18:49, ended after its checkpoint at 1200,
 and allocation 2 (Slurm 10348565) resumed from 1200 at 19:14 (~25 min for ~1200 iterations: fits a 10-min hang
@@ -107,7 +110,9 @@ exit 0, the run's result is valid (resume is exact). GB200 DeepSeek: val 3.2422,
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
-Requests submitted before the fix keep the old token (184fefa19266). Downloads stay anonymous (`token=False`).
+Requests submitted before the fix keep the old token (184fefa19266). Data downloads (prepare_dclm.py) use the job's
+`HF_TOKEN` since 2026-12-21 (user, after HF's anonymous-quota warning on GB200; anonymous before); the env check's
+1 GiB speed test stays anonymous (`token=False`).
 
 Training job: written 2026-12-19 (`clusterbot/train.sh`). First test passed 2026-12-20: request 184fefa19266
 (commit 43256419a, from before the upload existed; svg-1, 2 x 8 B200), 600 iterations with `--exit-interval 400`.
@@ -128,12 +133,22 @@ time limit. Design
 - Data: public pre-tokenized DCLM, HF dataset `a9lim/dclm-100b-neox` pinned to revision 7466faf (ODC-By;
   GPT-NeoX-20B tokens, EOD 0; one uint32 stream in 2^28-token (1 GiB) shards `train.NNNN.bin`, plus a held-out
   100M-token `val.bin`). `clusterbot/prepare_dclm.py` downloads the first ceil(train tokens / 2^28) + 1 shards
-  and val.bin per request (no storage shared across clusters; 13 GiB for 6000 iterations), anonymously, and
+  and val.bin per request (no storage shared across clusters; 13 GiB for 6000 iterations), with the job's HF token
+  (anonymous before 2026-12-21), and
   writes a Megatron `.idx` per file that reads it as ONE int32 sequence (ids < 2^31). Megatron cuts the stream
   into consecutive samples and shuffles them (the source is already shuffled by document). Validation: val.bin;
   no test split.
 - Logging: offline wandb (project megatron-moe-clusterbot) plus the plain Megatron log, in `outputs/train/`;
   uploaded with the final weights.
+- Hang and crash records (user, 2026-12-21, after the DeepSeek hangs): train.sh sets `TORCH_FR_DUMP_TEMP_FILE` to
+  `outputs/train/flight_recorder/attempt<N>_rank_`, so on an NCCL timeout the ranks dump PyTorch's flight recorder
+  there (last 2000 collectives per rank; Megatron fills in the other TORCH_* variables, and train.sh overrides two:
+  `TORCH_INCLUDE_STACK_TRACE=1`, `TORCH_INCLUDE_ONLY_ACTIVE=0`, so each entry has the Python stack that launched it
+  and finished collectives are kept). `PYTHONFAULTHANDLER=1` prints every thread's Python stack to the log when a
+  rank dies of SIGSEGV, SIGBUS or SIGABRT. After a hang fetch them with "Send outputs/train/flight_recorder/...";
+  a run that continues and finishes uploads them under `train/`. Reading them needs `torch.distributed.
+  flight_recorder` (fr_trace / torchfrtrace), which the login node's torch lacks. Untested so far: requests from
+  commit bb45a7f1f and earlier don't have it.
 - Checkpoints: resume inside a request through ClusterBot's continuation, with no HF upload in between. At the end,
   upload to HF only the final checkpoint's model weights (bf16, no optimizer state): ~4 GB for the 2048-expert
   every2 config (~1.9B parameters; a full checkpoint would be ~19 GB). HF storage is limited: no pre-decay or full
@@ -147,10 +162,12 @@ time limit. Design
   packages; it keeps the `decision.*` files other nodes may still read). Exceptions: exit 75 (the next attempt needs
   them) and a finished run whose export or upload failed (the checkpoint is its only copy). The env checks delete
   `.cb/` at the end too (not in the continuation test's first attempt). `outputs/` (logs, offline wandb) stays.
-  Requests run before this (commit of 2026-12-21) left their files, and only the advisor can delete them (dirs
-  `.clusterbot/<request-id>/` on his account): the big ones are c284bf8572c3 (first every1 run, ~95 GB once
-  finished: two ~35 GB checkpoints, final weights, 13 GB data), 184fefa19266 (~43 GB), 868f5e28078b and
-  7968b4df7dd6 (~36 GB each); the other env checks are under 1 GB each.
+  Requests run before this (commit 0d35854b4 of 2026-12-21) left their files, and only the advisor can delete them (dirs
+  `.clusterbot/<request-id>/` on his account; list sent to the user for him on 2026-12-21): the big ones are
+  c284bf8572c3 (first every1 run, ~95 GB: two ~35 GB checkpoints, final weights, 13 GB data), 184fefa19266
+  (~43 GB), 868f5e28078b and 7968b4df7dd6 (~36 GB each), all on svg-1; the other env checks are under 1 GB each
+  (svg-1: a7ebfd91f524, d99f6fbe6001, 4664061435df, 8a3b3a6df4be, d26c100486c3, 363393f59ece; failed before
+  running, other clusters: e2fb8efd7e24 and b3e64cc7b271 on hel (H100), 4513df0c876d on a GB300 cluster).
 - Upload: node 0 of the last attempt installs huggingface_hub 2.6 (buckets; the image has 1.33) into a separate
   `--target` dir and runs `clusterbot/upload_run.py` (both in `clusterbot/upload.sh`): private HF bucket `MikeyShechter/clusterbot-runs` (user's
   choice: private, 2026-12-19), folder `<YY-MM-DD>-<config>-<first Slurm job>` with `final_weights/`, `train/`

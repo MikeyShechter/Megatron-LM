@@ -60,6 +60,17 @@ else
 fi
 
 # ── 2. Train ─────────────────────────────────────────────────────────────────────────────────────
+# Hang and crash records (user, 2026-12-21). On an NCCL timeout the ranks dump PyTorch's flight recorder (their last
+# 2000 collectives, each with the Python stack that launched it) to outputs/train/flight_recorder/attempt<N>_rank_<R>
+# (ClusterBot can send them, and the upload includes them; read them with torch's fr_trace / torchfrtrace). Setting
+# TORCH_FR_DUMP_TEMP_FILE makes Megatron fill in the other TORCH_* variables (megatron/training/initialize.py); the
+# two below override its defaults (no stack traces, only unfinished collectives). PYTHONFAULTHANDLER prints every
+# thread's Python stack to the log when a rank dies of SIGSEGV, SIGBUS or SIGABRT.
+mkdir -p "$LOGS/flight_recorder"
+export TORCH_FR_DUMP_TEMP_FILE=$LOGS/flight_recorder/attempt${ATTEMPT}_rank_
+export TORCH_INCLUDE_STACK_TRACE=1
+export TORCH_INCLUDE_ONLY_ACTIVE=0
+export PYTHONFAULTHANDLER=1
 start_it=$(latest)
 if [[ $CB_NODE == 0 ]]; then  # keep the manifest at the latest saved iteration
   ( trap '' USR1; while sleep 60; do it=$(latest); (( it > $(manifest_progress) )) && write_manifest "$it"; done ) &
@@ -68,7 +79,7 @@ fi
 # Forward SIGUSR1 to the Megatron processes, in case Slurm signals only this script. Everything started below
 # ignores it (torchrun, launch.sh, the log pipe) except Megatron, which installs its own handler.
 trap 'log "SIGUSR1: passing it to Megatron"; pkill -USR1 -f pretrain_gpt.py' USR1
-SHOW='iteration +[0-9]+/|validation loss|saved checkpoint|successfully saved|exiting program|Error|error:|Traceback|out of memory'
+SHOW='iteration +[0-9]+/|validation loss|saved checkpoint|successfully saved|exiting program|Error|error:|Traceback|out of memory|Fatal Python error|Flight recorder|flight recorder'
 (
   trap '' USR1
   exec bash clusterbot/launch.sh pretrain_gpt.py --config "$CONFIG" \
