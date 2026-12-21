@@ -249,7 +249,8 @@ Clusters and GPUs (no way to choose a cluster in a request; a new request can la
   [thread regex]`, our read-only addition that dumps the channel and the matching threads): free B200 on svg-1 (of
   1,544) were 0-6 in 10 of 18 snapshots, median 2 over the 13 that also have GB200, with spikes to 368 (11-21) and
   764 (12-06). Free GB200 on hsg-vs-1 in those 13: median 184, range 4-1,304, idle 4-GPU nodes 8-112 when reported.
-  GB200 had more free in 12 of 13 (not on 12-12: B200 37, GB200 4). The inventory query often fails on some or all
+  GB200 had more free in 12 of 13 (not on 12-12: B200 37, GB200 4). Evening of 2026-12-21: hsg-vs-1 had 28 of 11,608
+  GB200 free (7 idle nodes of 2,902), near the low end, yet our 2-node QC full-post request started within minutes. The inventory query often fails on some or all
   clusters; just ask again later.
 - Submit limit: Slurm's `QOSMaxSubmitJobPerUserLimit` (cap on one Slurm user's running + pending jobs in the QoS)
   refused a lab mate's H200 request on nrt-1 (12-08) and B200 requests on svg-1 (12-19, twice). Its value was never
