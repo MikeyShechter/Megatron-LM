@@ -177,7 +177,11 @@ Container and files
   stay. Takes under a minute. Done once per request (continuations reuse it); each new request gets a fresh
   `/work`.
 - Files stay on the cluster under `<fast-root>/.clusterbot/<request-id>/` (repo in `source/`, stdout in
-  `interactive-N.out`), no expiry or size cap from ClusterBot. Via Slack: 8000 chars inline, 4 MB per attachment,
+  `interactive-N.out`), no expiry or size cap from ClusterBot. That fast root is the operator's (the advisor's)
+  account storage on the cluster, not ours. Asked on 2026-12-21, ClusterBot could not say whether finished
+  request dirs or checkpoints are ever cleaned up automatically, or what quota or purge policy the cluster has:
+  only the operator (cleanup) and the cluster admin (quotas) know. It knows no command for a user to delete a
+  request's files. A new request can't reach an old request's dirs. Via Slack: 8000 chars inline, 4 MB per attachment,
   staged files up to 256 MB. Checkpoints must go out through HF.
 - ClusterBot only sends files at non-hidden paths: "Send outputs/env_check/smoke_straight_node1.log for request
   <ID>" works for `outputs/...`, but it refuses anything under `.cb/`. Jobs write logs to `outputs/` (`$CB_OUT`).
