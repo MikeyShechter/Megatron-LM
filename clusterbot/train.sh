@@ -12,7 +12,7 @@
 # 3. Node 0 decides and the other nodes exit with the same code (Slurm cancels the step when one node fails):
 #    training finished ("done" marker) -> 0, after exporting the final weights to $CKPT/final_weights and
 #    uploading them with the logs and offline wandb to the private HF bucket MikeyShechter/clusterbot-runs,
-#    folder <date>-<config>-<first Slurm job> (clusterbot/upload_run.py);
+#    folder <date>-<config>-<first Slurm job> (clusterbot/upload.sh);
 #    a newer checkpoint than at the start of this attempt -> 75 (continue); otherwise -> 1.
 # Logs: outputs/train/attempt<N>_node<M>.log (full) and outputs/train/wandb (offline). The job's stdout shows
 # iteration, validation, checkpoint and error lines.
@@ -87,10 +87,7 @@ if [[ -f $CKPT/done ]]; then
   log "training finished at iteration $it"
   exit_all 0
   python clusterbot/export_weights.py "$CKPT" "$CKPT/final_weights" || exit 1
-  # Upload to the private HF bucket (clusterbot/upload_run.py), with huggingface_hub 2.6 kept apart from the image's.
-  python -m pip install -q --target "$CB_DIR/hf_hub_2.6" "huggingface_hub==2.6.0" || exit 1
-  PYTHONPATH=$CB_DIR/hf_hub_2.6 python clusterbot/upload_run.py "$(cat "$CB_DIR/run_name")" "$CONFIG" \
-    "$CKPT/final_weights" "$LOGS" "$@"
+  bash clusterbot/upload.sh "$(cat "$CB_DIR/run_name")" "$CONFIG" "$CKPT/final_weights" "$LOGS" "$@"
   exit $?
 elif (( it > start_it )); then
   write_manifest "$it"

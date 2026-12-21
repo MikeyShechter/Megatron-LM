@@ -10,6 +10,9 @@
 #   run ... main 1g 1h checkpoint gpu-model B200 -- bash clusterbot/env_check.sh continuation
 # The first attempt then writes a checkpoint manifest and exits 75; the second (CLUSTERBOT_RESUME=1) reports.
 # (CLUSTERBOT_CHECKPOINT_DIR is set with or without "checkpoint", so the script can't tell by itself.)
+# To test only the upload to the HF bucket (a dummy run of 256 MiB, through clusterbot/upload.sh as train.sh does):
+#   run ... main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh upload
+# Its folder in the bucket is <date>-upload_check-<Slurm job>; download and delete it with clusterbot/hf_runs.py.
 # Logs of the Megatron runs: outputs/env_check/ (ClusterBot can send them; it refuses files under .cb/).
 #
 # Node 0 prints the full report; the other nodes join the setup, NCCL and Megatron steps.
@@ -30,6 +33,22 @@ if [[ ${CLUSTERBOT_RESUME:-} == 1 ]]; then
     echo "packages from attempt 1 still installed: $(ls .cb/pyuser/.installed-* 2>/dev/null || echo no)"
   fi
   exit 0
+fi
+
+if [[ ${1:-} == upload ]]; then
+  source clusterbot/env.sh
+  run=$(date -u +%y-%m-%d)-upload_check-${SLURM_JOB_ID:-0}
+  d=$CB_DIR/upload_check
+  mkdir -p "$d/final_weights/iter_0000001" "$d/train/wandb/offline-run-upload-check"
+  head -c 256M /dev/urandom > "$d/final_weights/iter_0000001/__0_0.distcp"  # random: HF can't deduplicate it
+  echo 1 > "$d/final_weights/latest_checkpointed_iteration.txt"
+  echo "upload check on job ${SLURM_JOB_ID:-?}, ${SLURM_CLUSTER_NAME:-?} $(hostname)" > "$d/train/attempt1_node0.log"
+  echo "upload check" > "$d/train/wandb/offline-run-upload-check/run-upload-check.wandb"
+  sec "upload check: dummy run of 256 MiB to the HF bucket, folder $run"
+  bash clusterbot/upload.sh "$run" clusterbot/configs/smoke_moe.yaml "$d/final_weights" "$d/train" --upload-check
+  rc=$?
+  echo "upload exit $rc, $(( $(date +%s) - t_start )) s in all"
+  exit $rc
 fi
 
 if [[ $NODE == 0 ]]; then
