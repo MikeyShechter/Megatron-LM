@@ -15,8 +15,9 @@ All data is local parquet queried with DuckDB, so each query takes about a secon
   `RUNSDB_PROJECT=megatron-moe-clusterbot` (data in `<root>/megatron-moe-clusterbot/`). Never mix the two in one
   table (user, 2026-12-21); a side-by-side look at the same method is fine when the user asks for it.
 - Column `machine`: the GPU model a run ran on (GH200 on Jupiter; B200, GB200, ... on ClusterBot), from the
-  `gpu` field wandb records in every run's metadata (sync.py reads it once per run, ~1 s each; ingest_local.py
-  from the run's files/wandb-metadata.json). **Compare results only between runs of one machine** (user,
+  `gpu` field wandb records in every run's metadata, else its `gpu_nvidia` list (Jupiter leaves `gpu` empty);
+  sync.py reads it once per run, ~1 s each (the first sync of the 2,500-run Jupiter mirror took ~8 min);
+  ingest_local.py from the run's files/wandb-metadata.json. `?` = not recorded: 320 runs of June-July 2026. **Compare results only between runs of one machine** (user,
   2026-12-21): the same config gives slightly different numbers on other hardware. `q.py runs` shows it under
   "fixed:" when all selected runs share it, otherwise as a column plus a warning; `q.py sweeps` shows it in the
   setup. Filter with `--where "machine='GB200'"`.

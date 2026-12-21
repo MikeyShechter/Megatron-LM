@@ -48,7 +48,7 @@ def run_meta(run):
 
 def fetch_machine(run):
     """GPU model of the run's first node, from the wandb-metadata.json wandb records for every run."""
-    return C.machine_name((run.metadata or {}).get("gpu"))
+    return C.machine_name(run.metadata)
 
 
 def scan_history_windows(run, page=1000):
@@ -96,7 +96,7 @@ def main():
     runs = list(wandb.Api(timeout=120).runs(f"{C.ENTITY}/{C.PROJECT}", per_page=200, lazy=False))
     manifest = C.load_manifest()
     # The machine (GPU model) is read once per run, ~1 s each, and kept in the manifest.
-    need = [run for run in runs if "machine" not in manifest["runs"].get(run.id, {})]
+    need = [run for run in runs if not manifest["runs"].get(run.id, {}).get("machine")]
     if need:
         print(f"reading the GPU model of {len(need)} runs", flush=True)
         with ThreadPoolExecutor(args.workers) as ex:

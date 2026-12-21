@@ -47,9 +47,9 @@ def local_machine(wandb_file):
     """GPU model from the offline run's files/wandb-metadata.json, '' if it has none."""
     try:
         with open(os.path.join(os.path.dirname(wandb_file), "files", "wandb-metadata.json")) as f:
-            return C.machine_name(json.load(f).get("gpu"))
+            return C.machine_name(json.load(f))
     except (OSError, ValueError):
-        return ""
+        return "?"
 
 
 def ingest_run(run_id, files):

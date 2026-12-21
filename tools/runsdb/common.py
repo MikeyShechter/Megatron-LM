@@ -89,10 +89,13 @@ def clean_config(cfg):
     return out
 
 
-def machine_name(gpu):
-    """GPU model from wandb's metadata `gpu` field: 'NVIDIA GH200 120GB' -> 'GH200', 'NVIDIA B200' -> 'B200'."""
-    words = (gpu or "").replace("NVIDIA", "").split()
-    return words[0] if words else ""
+def machine_name(metadata):
+    """GPU model from a run's wandb metadata: its `gpu` field, else the first entry of `gpu_nvidia` (wandb leaves
+    `gpu` empty on Jupiter's GH200 nodes). 'NVIDIA GH200 120GB' -> 'GH200', 'NVIDIA B200' -> 'B200'; '?' if none."""
+    metadata = metadata or {}
+    gpu = metadata.get("gpu") or ((metadata.get("gpu_nvidia") or [{}])[0] or {}).get("name") or ""
+    words = gpu.replace("NVIDIA", "").split()
+    return words[0] if words else "?"
 
 
 def parse_name(name):
