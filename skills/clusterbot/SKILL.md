@@ -52,6 +52,10 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
   ID 995c207af8ac, QC detach bead5609bebc, QC attached 2e42b751caff (configs
   `clusterbot/configs/2048_experts_every1_<aux|deepseek|id|qc_detach|qc_attached>.yaml`).
   Queue: aux started 16:22, ID 16:45, DeepSeek ~16:30; QC detach and QC attached still pending at 16:55.
+  aux 81ca7f2f04bf (Slurm job 3720063): exit 0 at 17:19, 6000 iterations, median 452 ms/it; val loss 3.2512
+  (pre-decay 3.3908), MaxVio last 5 evals 1.77, dispatch MaxVio 3.12 (EP 8; Jupiter's EP differs, so dispatch
+  values don't compare). Jupiter every1 aux λ1, 5 seeds: 3.2427-3.2536, MaxVio 2.00-2.23. wandb u0m7sxc7; local copy
+  `~/research/clusterbot-runs/26-12-21-2048_experts_every1_aux-3720063`; deleted from HF.
   DeepSeek f6d46d1aecac (Slurm job 3720085, node nsc-svg-slurm-1-gpu-146) FAILED: trained normally to iteration 150
   (~535 ms/it, loss 5.199), then hung in the first evaluation: ranks 1-4, 6, 7 waited in one collective
   (process group 53) for 600 s (`distributed_timeout_minutes` 10) and NCCL aborted; ranks 0 and 5 never joined it
