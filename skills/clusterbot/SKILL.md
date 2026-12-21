@@ -175,6 +175,14 @@ Clusters and GPUs (no way to choose a cluster in a request; a new request can la
   request); its size is unknown. Requests run under the advisor's account, so that limit and the fair share are
   shared with everyone else who uses ClusterBot through him. ClusterBot advises the minimum GPUs needed and
   staggering independent experiments.
+- Load history (channel snapshots 2026-11-20 to 12-21, read with `~/clusterbot-mcp/run.sh --history <out.jsonl> <days>
+  [thread regex]`, our read-only addition that dumps the channel and the matching threads): free B200 on svg-1 (of
+  1,544) were 0-6 in 10 of 18 snapshots, median 2 over the 13 that also have GB200, with spikes to 368 (11-21) and
+  764 (12-06). Free GB200 on hsg-vs-1 in those 13: median 184, range 4-1,304, idle 4-GPU nodes 8-112 when reported.
+  GB200 had more free in 12 of 13 (not on 12-12: B200 37, GB200 4). Lab mates' 8-B200 requests were refused on
+  12-08 ("No candidate passed Slurm's interactive resource check", `QOSMaxSubmitJobPerUserLimit`): every request
+  runs as the same Slurm user, so that per-user submit limit is shared by the whole lab. The inventory query often
+  fails on some or all clusters; just ask again later.
 - Up to 32 GPUs on 4 nodes per Git run. 16 GPUs = 4x4 on GB200/GB300, 2x8 elsewhere; ClusterBot picks the split.
   Multi-node needs the word `distributed` in the `run` line (e.g. `16g 6h distributed -- ...`). ClusterBot then
   runs the same command once per node via srun; `clusterbot/launch.sh` starts torchrun for that node's GPUs and
