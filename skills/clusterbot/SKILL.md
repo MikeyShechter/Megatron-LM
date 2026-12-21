@@ -91,6 +91,11 @@ GB200 results (each one allocation, ~1 h, exit 0; data 13.4 GiB in 11-18 s despi
 3.3861, MaxVio last 5 1.47, 441 ms/it, wandb xnokza6e; QB EQB 62d2f92a5f7b (Slurm 10344278) val 3.2389, pre-decay
 3.3778, MaxVio last 5 1.29, 494 ms/it, wandb yfytf8yy. Same configs on B200: aux 3.2512, QB 3.2373, so the machine
 moves val loss by ~0.005, about a seed's spread.
+DeepSeek on GB200 (a73d93b51128): allocation 1 (Slurm 10344461) started 18:49, ended after its checkpoint at 1200,
+and allocation 2 (Slurm 10348565) resumed from 1200 at 19:14 (~25 min for ~1200 iterations: fits a 10-min hang
+after the save at 1200, train.sh then exiting 75 because the checkpoint had advanced). Logs only after the request
+ends. With the B200 hang at the first eval, DeepSeek hung on both machines, and none of the other 5 every1 runs did
+in ~200 evals: probably a DeepSeek-specific code path, not hardware. Cause still unknown.
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
