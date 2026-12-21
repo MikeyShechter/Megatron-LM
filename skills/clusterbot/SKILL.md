@@ -50,8 +50,13 @@ Attempt 1 trained to 400 and exited 75; attempt 2 (Slurm job 3681763, same clust
 (first iteration after a resume 10.5 s, attempt start to iteration 401 ~80 s), so the 6000-iteration base config
 needs ~2 h of training plus evals and saves (~20-35 s each, every 150 iterations), roughly 2.5 h in all. ClusterBot's
 status kept showing "last saved progress 400" after attempt 2 ended, although node 0 updates the manifest every
-60 s; it probably shows only the progress it recorded at the last continuation. Still untested: the upload to HF
-(`clusterbot/upload_run.py`), loading the exported weights back, and Slurm's SIGUSR1 at a real time limit. Design
+60 s; it probably shows only the progress it recorded at the last continuation.
+Upload verified 2026-12-21 with `env_check.sh upload` (request d26c100486c3, commit 8d973c8e0, svg-1, 1 B200, ~1 min
+in the queue): `clusterbot/upload.sh`, the same step train.sh runs, uploaded a 256 MiB dummy run as HF account
+MikeyShechter, 6 files in 31 s; `hf_runs.py` on the login node downloaded it (9 s) and deleted it from the bucket.
+pip's "ERROR ... dependency conflicts" while installing hub 2.6 into the --target dir is harmless. Still untested:
+the upload at the end of a real training run, loading the exported weights back, and Slurm's SIGUSR1 at a real
+time limit. Design
 (user's decisions, 2026-12-18 and 2026-12-19):
 - Data: public pre-tokenized DCLM, HF dataset `a9lim/dclm-100b-neox` pinned to revision 7466faf (ODC-By;
   GPT-NeoX-20B tokens, EOD 0; one uint32 stream in 2^28-token (1 GiB) shards `train.NNNN.bin`, plus a held-out
@@ -70,7 +75,7 @@ status kept showing "last saved progress 400" after attempt 2 ended, although no
   and kept in `/checkpoint` on the cluster (not uploaded): `save_pre_decay` defaults to on and its flag is
   store_true, so leaving it out of the config does not turn it off (the test saved iteration 429 = 600 - 171).
 - Upload: node 0 of the last attempt installs huggingface_hub 2.6 (buckets; the image has 1.33) into a separate
-  `--target` dir and runs `clusterbot/upload_run.py`: private HF bucket `MikeyShechter/clusterbot-runs` (user's
+  `--target` dir and runs `clusterbot/upload_run.py` (both in `clusterbot/upload.sh`): private HF bucket `MikeyShechter/clusterbot-runs` (user's
   choice: private, 2026-12-19), folder `<YY-MM-DD>-<config>-<first Slurm job>` with `final_weights/`, `train/`
   (logs, offline wandb), `config.yaml`, `command.txt`. A bucket, not a model repo, because deleting from a bucket
   frees the storage at once (a repo keeps deleted files in its history). Download runs and delete them from the
@@ -219,7 +224,7 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
 - `launch.sh <script.py> [args]`: torchrun on all GPUs of all nodes. `requirements.txt`: extra pinned packages.
 - `env_check.sh`, `nccl_test.py`, `configs/smoke_moe.yaml`: the environment check (report, NCCL bandwidth, tiny
   Megatron MoE run with save and resume, HF download speed).
-- `train.sh <config> [overrides]`, `prepare_dclm.py`, `export_weights.py`, `upload_run.py`,
+- `train.sh <config> [overrides]`, `prepare_dclm.py`, `export_weights.py`, `upload.sh`, `upload_run.py`,
   `configs/2048_experts_every2.yaml`: the training job (see "Status"). `hf_runs.py`: download runs from the HF
   bucket and delete them there (runs on the login node; skill download-checkpoints-and-clean-hf).
 
@@ -230,10 +235,12 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
 - Default host memory is 32G. For 8-GPU jobs add `cpus 32 mem 256G`.
 - If unsure of the syntax, send `help` first.
 - Commands available now:
-  - Environment check (first run on a new cluster; the second form tests multi-node, the third continuation):
+  - Environment check (first run on a new cluster; the second form tests multi-node, the third continuation,
+    the fourth only the upload to the HF bucket, whose dummy run `<date>-upload_check-<job>` hf_runs.py then deletes):
     `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh`
     `run https://github.com/MikeyShechter/Megatron-LM.git main 16g 1h distributed gpu-model B200 cpus 32 mem 256G -- bash clusterbot/env_check.sh`
     `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h checkpoint gpu-model B200 -- bash clusterbot/env_check.sh continuation`
+    `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh upload`
     Continuation verified 2026-12-18 (request d99f6fbe6001): attempt 2 started ~1.5 min after attempt 1 exited 75,
     on the same node, with `CLUSTERBOT_ATTEMPT=2`, `CLUSTERBOT_RESUME=1`, and `/work` and `/checkpoint` intact.
   - Megatron training (needs the user's yes on the exact command). Full run of the base config:

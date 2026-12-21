@@ -25,6 +25,8 @@ deleted file frees its storage at once.
 - It uses the locally saved HF login. If a command fails with an authentication or 401 error, ask the user to run
   `~/hf_tools/bin/hf auth login` themselves (with a token that can write to their buckets). Never ask for the token,
   print it or put it in a file yourself.
+- Verified 2026-12-21 with the user's login: list, download and clean of a dummy run. Right after `clean`, the
+  bucket size it prints can still include the deleted files; it drops to the true size within a minute.
 
 ## Commands (from the repo root)
 
