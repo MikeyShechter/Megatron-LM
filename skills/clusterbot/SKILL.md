@@ -113,6 +113,26 @@ fault on a memory-mapped page (shared memory or an mmap'd file). Attempt 2 resum
 exit 0, the run's result is valid (resume is exact). GB200 DeepSeek: val 3.2422, pre-decay 3.3836, MaxVio last 5
 1.67, 442 ms/it, wandb her995tv (both attempts in one run, see the download skill).
 
+QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
+never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
+10360751, 19 min, exit 0 for all five runs). PASSED:
+- GPU kernel check (`tools/qb_refit_checks/gpu_kernel_check.py`) and both CPU tests: ALL OK. At 20x the tokens one
+  row's top-k index order differs from torch.topk (`index_rows_differing` 1), which the check doesn't count as a
+  failure (not looked into).
+- A1 (the every1 QB EQB config, flags off) = yfytf8yy at every logged step (loss and grad norm, 1-100): the new code
+  with the flags off doesn't change training.
+- Step 1 loss equal in all five runs; F20's step-2 loss equals A3's (pool of 1 batch = the plain 3 dual steps).
+- B: `qb_refit/start_MaxVio/Layer 0` == `train/vio/MaxVio/Layer 0` at all 100 steps. `qb_refit/*` keys logged in
+  B, E and F20; F20's `pool_batches` climbs 1 -> 20, then stays.
+- E's extra batches: data wait 1.5 s at step 1, then ~0.3 ms. Max allocated per GPU: B 92 GB, E 92 GB, F20 117 GB
+  (of 189).
+- Not covered: the eval with the refit flags on (`--exit-interval 100` exits after the save, before any eval: the
+  script's header was wrong about a final validation); the first eval of a real run is at 150.
+- Wall time per iteration (20-100; logs' elapsed time agrees): A1 1 dual step 500 ms (yfytf8yy 497), A3 3 dual
+  steps 665, B layerwise refit 710 (`qb_refit/seconds` 0.24), E + 3 extra batches 1325 (0.85), F20 20 stored
+  batches 1756 (1.28). So E (x4) and F20 runs need ~2.5-3.5 h with evals: the 3h checkpoint allocation continues.
+- Test output deleted (HF bucket and local), never synced.
+
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
 Requests submitted before the fix keep the old token (184fefa19266). Data downloads (prepare_dclm.py) use the job's

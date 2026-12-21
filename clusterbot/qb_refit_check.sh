@@ -8,7 +8,7 @@
 #    outputs/qb_refit_check/gpu_kernel_check.json) and the two CPU tests (MEGATRON_QC_KERNELS=0).
 # 2. Node 0 downloads the real data as train.sh does (same config, so the same data and order as the real runs).
 # 3. Five 100-iteration runs of clusterbot/configs/2048_experts_every1_qb_eqb.yaml (--exit-interval 100, then the
-#    final validation), one after the other on both nodes:
+#    final save; Megatron exits there without an eval), one after the other on both nodes:
 #      A1   the config as it is (flags off, 1 dual step): its lm loss and grad norm must equal the first 100
 #           iterations of the GB200 run yfytf8yy (same config on the code before the merge, deterministic)
 #      A3   moe_quantile_bias_iterations 3: the reference of the refit runs
