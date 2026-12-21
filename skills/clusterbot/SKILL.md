@@ -98,7 +98,7 @@ last 5 0.83, 541 ms/it, wandb ijcmm82i (no every1 attached run on Jupiter). All 
 paper's every2 QC (Seeds tab, 26-12-09 full-post seeds, 9cgkn2jn) is full post (`quantile_correction_post_margin`),
 its only method-key difference, and beat post on all 5 every2 seeds (3.2155 vs 3.2175). QC full post on GB200
 (user, 2026-12-21): `clusterbot/configs/2048_experts_every1_qc_full_post.yaml`, request e3cb13c9c7bb, commit
-97618ef97 (the first run with the flight-recorder dumps and HF-token downloads; neither changes training). Same configs on B200: aux 3.2512, QB 3.2373, so the machine
+97618ef97 (the first run with the flight-recorder dumps and HF-token downloads; neither changes training). Result (Slurm 10356047, one allocation, exit 0): val 3.2389, pre-decay 3.3776, MaxVio last 5 0.78 (dispatch 2.25), 503 ms/it, wandb r6xctfa6: ties QB EQB (3.2389), 0.0013 behind ID, 0.0092 better than QC detach (post only), and lowest MaxVio of the set. Leads at 600 (3.8715 vs ID 3.8731). The flight-recorder variables were set as intended (Megatron's warnings that it kept train.sh's values). Same configs on B200: aux 3.2512, QB 3.2373, so the machine
 moves val loss by ~0.005, about a seed's spread.
 DeepSeek on GB200 (a73d93b51128): allocation 1 (Slurm 10344461) started 18:49, ended after its checkpoint at 1200,
 and allocation 2 (Slurm 10348565) resumed from 1200 at 19:14 (~25 min for ~1200 iterations: fits a 10-min hang
