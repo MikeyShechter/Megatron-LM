@@ -187,8 +187,11 @@ Clusters and GPUs (no way to choose a cluster in a request; a new request can la
 | H200 | nrt-1 | 8 | x86_64 |
 | H100 | hel-1, dfw-1, pdx-1, eos-1 (whole nodes, 2 h cap) | 8 | x86_64 |
 
-- **Use `gpu-model B200` in every run** (user, 2026-12-18): there are many B200s, and we don't need the other GPU
-  types. Problems on other clusters (H100, GB300, ...) are not ours to chase; just stay on B200.
+- **Use `gpu-model GB200` for training runs** (user, 2026-12-21, after both GB200 checks passed; before that B200,
+  user 2026-12-18): GB200 is usually much freer than B200 (see "Load history"). 8 GPUs = 2 nodes:
+  `8g <H>h distributed checkpoint gpu-model GB200 cpus 32 mem 256G`. One set of runs stays on one machine; compare
+  results only within one machine (runsdb column `machine`). Problems on other clusters (H100, GB300, ...) are not
+  ours to chase.
 - `gpu-model` takes B300, B200, H100, ... (help's example: `gpu-model B300`); ord-1, aws-pdx-1, draco-1 are
   unlisted or broken.
 - Concurrency: asked 2026-12-21, ClusterBot does not know its per-user limit on queued or running requests, nor
