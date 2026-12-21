@@ -16,11 +16,18 @@ The user's rules (2026-12-21). Command format, configs and how to follow a reque
    the job asks for (GB200: hsg-vs-1, 4-GPU nodes). Fewer than 10, or no answer: don't submit yet.
 4. **Recheck in 30 minutes** when rule 3 held a run back, and keep rechecking every 30 minutes until it is submitted.
 
-## Ledger
+## Ledger: the permanent record of current and planned runs
 
-`~/research/clusterbot-runs/requests.tsv`, one tab-separated line per request:
+`~/research/clusterbot-runs/requests.tsv` on the login node is the only record that outlives a session (user,
+2026-12-21: sessions crash). Background waits and recheck timers die with their session, so a new session that
+finds `queued`, `running` or `planned` lines resumes from it: confirm each active request's status
+(`check_clusterbot_request`), restart its background wait, process requests that ended meanwhile (download skill),
+then continue the planned ones in file order with this procedure. One tab-separated line per request:
 `request_id  request_ts  posted  machine  job  state  note`.
-- `posted`: Israel time. `job`: the config (plus overrides) or `env_check <mode>`.
+- `posted`: Israel time. `job`: the config path (plus overrides) or the script. The run line of a config is
+  `run https://github.com/MikeyShechter/Megatron-LM.git main 8g 3h distributed checkpoint gpu-model GB200 cpus 32 mem 256G -- bash clusterbot/train.sh <config>`;
+  a script's line is in its header.
+- Planned runs are in submission order; a `note` like "only after X passed" holds a run back until then.
 - `state`: planned | queued | running | done | failed | cancelled. A planned run has `-` as ID and ts.
 - Update it when you submit and whenever a background wait reports a status change or the end of a request.
 
