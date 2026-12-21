@@ -120,6 +120,10 @@ ijcmm82i, 0.0067 behind detached full post r6xctfa6), but MaxVio last 5 19.1 (di
 never balanced (MaxVio 27-31 from 1200 on, against 1.3-3.3 for detached full post) and blew up in the LR decay
 (77 at 5250, 214 at 5400, 181 at 6000); the other 11 layers end at 0.5-1.1. This matches the 2026-11 E=2048 every2
 finding that attached full post never balanced.
+QC full post with the window over all biases (`quantile_correction_window_all_biases`, detached): request
+c1704cd3e1de (Slurm 10363790, one allocation, exit 0), wandb 82r8o1ua: val 3.2385 (pre-decay 3.3804), MaxVio last
+5 0.95 (dispatch 2.27, worst layer at 6000 1.26), 545 ms/it (+42 ms over r6xctfa6): equal to plain full post
+(3.2389, 0.78) within a seed's spread.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
