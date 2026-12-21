@@ -94,7 +94,11 @@ GB200 results (each one allocation, ~1 h, exit 0; data 13.4 GiB in 11-18 s despi
 3.3773, MaxVio last 5 1.58, 441 ms/it, wandb wnsav0bl (B200 ID: 3.2340); QC detach 39b78467a741 (Slurm 10346561)
 val 3.2481, pre-decay 3.3920, MaxVio last 5 0.81, 504 ms/it, wandb n20i3two (Jupiter every1 QC λ0.1, 5 seeds:
 3.2349-3.2505, MaxVio 0.76-0.85). QC attached aa75625907cf (Slurm 10346626) val 3.2456, pre-decay 3.3857, MaxVio
-last 5 0.83, 541 ms/it, wandb ijcmm82i (no every1 attached run on Jupiter). All six GB200 runs done 2026-12-21. Same configs on B200: aux 3.2512, QB 3.2373, so the machine
+last 5 0.83, 541 ms/it, wandb ijcmm82i (no every1 attached run on Jupiter). All six GB200 runs done 2026-12-21. The every1 QC configs above (Jupiter's every1 QC entry) are post but not full post; the
+paper's every2 QC (Seeds tab, 26-12-09 full-post seeds, 9cgkn2jn) is full post (`quantile_correction_post_margin`),
+its only method-key difference, and beat post on all 5 every2 seeds (3.2155 vs 3.2175). QC full post on GB200
+(user, 2026-12-21): `clusterbot/configs/2048_experts_every1_qc_full_post.yaml`, request e3cb13c9c7bb, commit
+97618ef97 (the first run with the flight-recorder dumps and HF-token downloads; neither changes training). Same configs on B200: aux 3.2512, QB 3.2373, so the machine
 moves val loss by ~0.005, about a seed's spread.
 DeepSeek on GB200 (a73d93b51128): allocation 1 (Slurm 10344461) started 18:49, ended after its checkpoint at 1200,
 and allocation 2 (Slurm 10348565) resumed from 1200 at 19:14 (~25 min for ~1200 iterations: fits a 10-min hang
