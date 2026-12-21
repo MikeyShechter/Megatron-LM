@@ -60,9 +60,13 @@ $P clusterbot/hf_runs.py clean <run> [<run>]      # or --all; deletes from the b
   `megatron-moe`. ClusterBot runs (NVIDIA clusters, other container and data pipeline) are not comparable with the
   Jupiter runs in `megatron-moe`. The ClusterBot configs already set `wandb_project: megatron-moe-clusterbot`; pass
   `--entity mikeyshechter --project megatron-moe-clusterbot` anyway. Then mirror that project in its own runsdb,
-  never in the `megatron-moe` mirror (Claude's choice between a separate mirror and a source column, 2026-12-21).
-  The runsdb tools mirror one fixed project (`PROJECT` in `tools/runsdb/common.py`), so the first real run needs
-  that made selectable.
+  never in the `megatron-moe` mirror (Claude's choice between a separate mirror and a source column, 2026-12-21):
+  `RUNSDB_PROJECT=megatron-moe-clusterbot tools/runsdb/sync.py`. wandb needs a minute or two after `wandb sync` to
+  serve the whole history: a mirror built right away can stop halfway (the first run showed 3450 of 6000 steps).
+  Check `steps` with `q.py runs`, and if it is short, wait and run `sync.py --force`.
+- Run names: train.sh names the wandb run like its bucket folder, `<YY-MM-DD>-<config>-<first Slurm job>`, which
+  runsdb takes as the sweep name. The first run (26-12-21, request c284bf8572c3) still logged the bare config name
+  (runsdb would read `2048_...` as run index 2048); it was renamed on wandb after the sync.
 - Test and smoke runs (env checks, upload checks, short pipeline tests): never to wandb or runsdb. Write what they
   showed in the clusterbot skill, then delete them, checkpoints included: the bucket folder (`clean`) and the local
   copy.

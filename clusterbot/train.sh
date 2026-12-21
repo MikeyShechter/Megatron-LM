@@ -76,7 +76,7 @@ SHOW='iteration +[0-9]+/|validation loss|saved checkpoint|successfully saved|exi
     --data-cache-path "$CB_DIR/data_cache" \
     --save "$CKPT" --load "$CKPT" \
     --exit-signal-handler --exit-signal SIGUSR1 \
-    --wandb-save-dir "$LOGS/wandb" --wandb-exp-name "$(basename "$CONFIG" .yaml)" \
+    --wandb-save-dir "$LOGS/wandb" --wandb-exp-name "$(cat "$CB_DIR/run_name")" \
     "$@"
 ) > >(trap '' USR1; tee -a "$LOGS/attempt${ATTEMPT}_node$CB_NODE.log" | grep --line-buffered -E "$SHOW") 2>&1 &
 pid=$!

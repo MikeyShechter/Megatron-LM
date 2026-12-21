@@ -1,4 +1,5 @@
-"""Shared paths and helpers for runsdb, the local mirror of the megatron-moe wandb project."""
+"""Shared paths and helpers for runsdb, the local mirror of a wandb project: megatron-moe (Jupiter runs) by default,
+or $RUNSDB_PROJECT (megatron-moe-clusterbot for ClusterBot runs, which get a mirror of their own)."""
 
 import json
 import os
@@ -10,7 +11,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 ENTITY = "mikeyshechter"
-PROJECT = "megatron-moe"
+PROJECT = os.environ.get("RUNSDB_PROJECT", "megatron-moe")
 # Data: $RUNSDB_ROOT if set, else Jupiter's dir if it exists, else ~/runsdb (e.g. the Technion login node).
 _JUPITER_ROOT = Path("/e/data1/mmlaion/shechter1/runsdb")
 ROOT = Path(os.environ.get("RUNSDB_ROOT")

@@ -41,7 +41,12 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
   mock data, see "Base config" below).
 - First real run (user, 2026-12-21: every1 should be the paper setting; start with standard QB with EQB): request
   c284bf8572c3, commit ba1253ba6, `clusterbot/configs/2048_experts_every1_qb_eqb.yaml`, 8 B200, 3h checkpoint;
-  posted 13:50, running since 13:58 Israel time on 2026-12-21 (Slurm job 3718025).
+  posted 13:50, ran 13:58-15:03 Israel time on 2026-12-21 (Slurm job 3718025), one allocation, exit 0. Data 13.4 GiB
+  in 19 s; first iteration 43 s; 6000 iterations in 59 min (median 505 ms/iteration; evals and async saves add
+  ~15%); export 6.92 GiB kept (27.8 GiB optimizer state dropped); upload 6.95 GiB in 51 s. Val loss 3.2373 at 6000
+  (pre-decay 3.3805), MaxVio last 5 evals 1.18: inside the spread of Jupiter's five every1 QB EQB seeds (3.232-3.246,
+  1.11-1.16), not a comparison (other data and env). wandb run b8boghf9 in megatron-moe-clusterbot; local copy in
+  `~/research/clusterbot-runs/26-12-21-2048_experts_every1_qb_eqb-3718025`.
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
