@@ -89,7 +89,8 @@ was let finish (~10 min left): QB, aux and ID on B200 stay as a B200 set.
 GB200 results (each one allocation, ~1 h, exit 0; data 13.4 GiB in 11-18 s despite HF's anonymous-quota warning;
 17 files uploaded, one more than on B200: node 1's log): aux 270928f446fd (Slurm 10344408) val 3.2462, pre-decay
 3.3861, MaxVio last 5 1.47, 441 ms/it, wandb xnokza6e; QB EQB 62d2f92a5f7b (Slurm 10344278) val 3.2389, pre-decay
-3.3778, MaxVio last 5 1.29, 494 ms/it, wandb yfytf8yy. Same configs on B200: aux 3.2512, QB 3.2373, so the machine
+3.3778, MaxVio last 5 1.29, 494 ms/it, wandb yfytf8yy; ID 27b83b10f7dc (Slurm 10346542) val 3.2376, pre-decay
+3.3773, MaxVio last 5 1.58, 441 ms/it, wandb wnsav0bl (B200 ID: 3.2340). Same configs on B200: aux 3.2512, QB 3.2373, so the machine
 moves val loss by ~0.005, about a seed's spread.
 DeepSeek on GB200 (a73d93b51128): allocation 1 (Slurm 10344461) started 18:49, ended after its checkpoint at 1200,
 and allocation 2 (Slurm 10348565) resumed from 1200 at 19:14 (~25 min for ~1200 iterations: fits a 10-min hang
