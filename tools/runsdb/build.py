@@ -1,5 +1,6 @@
-#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
-"""Rebuild the derived tables from raw/ and meta/ (sync.py and ingest_local.py call this at the end).
+#!/bin/sh
+''''exec sh "$(dirname "$0")/python.sh" "$0" "$@" # (shell: run with runsdb's Python; Python: a string)'''
+__doc__ = """Rebuild the derived tables from raw/ and meta/ (sync.py and ingest_local.py call this at the end).
 
   runs.parquet     one row per run: identity, config keys that differ between runs, summary metrics
   eval.parquet     (run_id, step, key, value) for eval-cadence keys, every logged point

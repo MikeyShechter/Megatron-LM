@@ -11,7 +11,10 @@ import pyarrow.parquet as pq
 
 ENTITY = "mikeyshechter"
 PROJECT = "megatron-moe"
-ROOT = Path(os.environ.get("RUNSDB_ROOT", "/e/data1/mmlaion/shechter1/runsdb")) / PROJECT
+# Data: $RUNSDB_ROOT if set, else Jupiter's dir if it exists, else ~/runsdb (e.g. the Technion login node).
+_JUPITER_ROOT = Path("/e/data1/mmlaion/shechter1/runsdb")
+ROOT = Path(os.environ.get("RUNSDB_ROOT")
+            or (_JUPITER_ROOT if _JUPITER_ROOT.is_dir() else Path.home() / "runsdb")) / PROJECT
 RAW = ROOT / "raw"  # <run_id>.parquet: full history, one column per key, sorted by _step
 META = ROOT / "meta"  # <run_id>.json: name, state, dates, tags, config, summary
 TMP = ROOT / "tmp"

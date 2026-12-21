@@ -6,8 +6,13 @@ description: Look up past training runs of this repo from a fast local mirror of
 # runsdb: local mirror of the megatron-moe wandb runs
 
 All data is local parquet queried with DuckDB, so each query takes about a second and prints a small table.
-- Data: `/e/data1/mmlaion/shechter1/runsdb/megatron-moe/`
-- Code: `tools/runsdb/`. The scripts' shebang points at the megatron-submit env, so call them directly.
+- Data: `/e/data1/mmlaion/shechter1/runsdb/megatron-moe/` on Jupiter, `~/runsdb/megatron-moe/` on machines without
+  that dir (the Technion login node; mirror built there from wandb on 2026-12-21). `$RUNSDB_ROOT` overrides both.
+- Code: `tools/runsdb/`. Call the scripts directly: each starts with `tools/runsdb/python.sh`, which picks Jupiter's
+  megatron-submit env or, on the Technion login node, `~/miniforge3/envs/megatron`. `q.py status` prints the data dir.
+- Each machine has its own mirror, refreshed with `sync.py` from wandb. On the Technion login node there are no
+  checkpoint dirs, so `local_exists` is false there, and monitor-runs and sync-runs (Jupiter's SLURM and run dirs)
+  do not apply.
 
 ## Start here
 
@@ -34,7 +39,7 @@ All data is local parquet queried with DuckDB, so each query takes about a secon
 
 Selection flags work with `runs` and `curve` and are ANDed: `--sweep RE`, `--tag RE`, `--name RE`, `--runs id,id`,
 `--since YYYY-MM-DD`, `--where "SQL on runs columns"`. `curve` prints one column per run when there are 8
-runs or fewer, otherwise one row per run. `--plot out.png` needs matplotlib, which megatron-submit doesn't
+runs or fewer, otherwise one row per run. `--plot out.png` needs matplotlib, which neither runsdb Python (Jupiter, Technion) has
 have. Ask the user before installing it.
 
 ## Data model (SQL table names)

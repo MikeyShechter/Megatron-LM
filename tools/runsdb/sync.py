@@ -1,5 +1,6 @@
-#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
-"""Mirror the megatron-moe wandb project into runsdb. Run on the login node (needs internet).
+#!/bin/sh
+''''exec sh "$(dirname "$0")/python.sh" "$0" "$@" # (shell: run with runsdb's Python; Python: a string)'''
+__doc__ = """Mirror the megatron-moe wandb project into runsdb. Run on the login node (needs internet).
 
 Lists all runs (~20 s; rewrites every meta/<run_id>.json), downloads the full history of new or
 changed runs as parquet (~2 s/run, in parallel), then rebuilds the derived tables.

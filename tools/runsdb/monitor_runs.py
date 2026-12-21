@@ -1,5 +1,6 @@
-#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
-"""Status of queued, running and recently finished training runs. Read-only: never submits, cancels or syncs.
+#!/bin/sh
+''''exec sh "$(dirname "$0")/python.sh" "$0" "$@" # (shell: run with runsdb's Python; Python: a string)'''
+__doc__ = """Status of queued, running and recently finished training runs. Read-only: never submits, cancels or syncs.
 
   monitor_runs.py            the user's queued/running jobs, plus every run dir of the experiment sets that are
                              not yet synced to wandb (and recent sets without any wandb file: startup failures)

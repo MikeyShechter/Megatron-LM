@@ -1,5 +1,6 @@
-#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
-"""Upload finished experiment sets from the checkpoint root to wandb, then refresh runsdb.
+#!/bin/sh
+''''exec sh "$(dirname "$0")/python.sh" "$0" "$@" # (shell: run with runsdb's Python; Python: a string)'''
+__doc__ = """Upload finished experiment sets from the checkpoint root to wandb, then refresh runsdb.
 
   wandb_sync.py check [--include SET ...] [--list]  classify sets; exit 0 = runs to sync, 1 = nothing, 2 = blocked
   wandb_sync.py start [--include SET ...]           check, then sync in a detached process that survives logout

@@ -1,5 +1,6 @@
-#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
-"""Query runsdb, the local mirror of the megatron-moe wandb project. Output is compact and capped (-n).
+#!/bin/sh
+''''exec sh "$(dirname "$0")/python.sh" "$0" "$@" # (shell: run with runsdb's Python; Python: a string)'''
+__doc__ = """Query runsdb, the local mirror of the megatron-moe wandb project. Output is compact and capped (-n).
 
   q.py status                                 data location, last sync, counts
   q.py sweeps [--since DATE] [--grep RE]      one line per sweep: fixed setup, what varies, tags

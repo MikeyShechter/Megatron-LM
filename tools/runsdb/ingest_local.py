@@ -1,5 +1,6 @@
-#!/e/data1/mmlaion/shechter1/miniforge3/envs/megatron-submit/bin/python
-"""Ingest runs straight from local run dirs (offline wandb files) into runsdb. No network needed.
+#!/bin/sh
+''''exec sh "$(dirname "$0")/python.sh" "$0" "$@" # (shell: run with runsdb's Python; Python: a string)'''
+__doc__ = """Ingest runs straight from local run dirs (offline wandb files) into runsdb. No network needed.
 
   tools/runsdb/ingest_local.py /e/data1/mmlaion/shechter1/checkpoints/megatron/<sweep_dir> [more dirs]
 
