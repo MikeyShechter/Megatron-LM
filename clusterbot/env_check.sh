@@ -14,8 +14,9 @@
 #   run ... main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh upload
 # Its folder in the bucket is <date>-upload_check-<Slurm job>; download and delete it with clusterbot/hf_runs.py.
 # To test the training base config's run-time settings (stacked experts, fused chunk sort, batched Muon, async saves)
-# on mock data, at the config's micro-batch per GPU, EP = number of GPUs (at most 8), straight vs 20 + resume to 30:
-#   run ... main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh base
+# on mock data, at the config's micro-batch per GPU, EP = number of GPUs (at most 8), straight vs 20 + resume to 30.
+# Needs at most 1024 local experts per GPU (torch._grouped_mm's limit), so for E=2048 at least 2 GPUs; 8 = the real run:
+#   run ... main 8g 1h gpu-model B200 cpus 32 mem 256G -- bash clusterbot/env_check.sh base
 # Logs of the Megatron runs: outputs/env_check/ (ClusterBot can send them; it refuses files under .cb/).
 #
 # Node 0 prints the full report; the other nodes join the setup, NCCL and Megatron steps.

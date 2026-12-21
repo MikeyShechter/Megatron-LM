@@ -95,8 +95,9 @@ time limit. Design
   so no fused attention or fused cross-entropy. The 600-iteration test ran without these (per-expert Muon loop):
   ~1.07 s/it vs 0.75-0.86 s/it for Jupiter's recent runs of this setup with batched Muon. Async saves finish before
   Megatron exits on every path and before it writes `done`, so train.sh's manifest and export see only complete
-  checkpoints. Not yet run on B200: `torch._grouped_mm` (stacked experts), validated on GH200 only; `env_check.sh
-  base` tests the config's run-time settings on mock data. The 600-iteration test ran the old 2 x 8 setup (EP 16,
+  checkpoints. Stacked experts need at most 1024 local experts per GPU: `torch._grouped_mm` raises "Can't process
+  more than 1024 groups" otherwise (1 B200 with all 2048 experts, request 363393f59ece, 2026-12-21), so E=2048 needs
+  EP >= 2. `env_check.sh base` tests the config's run-time settings on mock data. The 600-iteration test ran the old 2 x 8 setup (EP 16,
   micro-batch 32). Experiments copy it and change only their keys.
 
 ## What we know about ClusterBot's clusters
@@ -255,8 +256,9 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
     `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h checkpoint gpu-model B200 -- bash clusterbot/env_check.sh continuation`
     `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh upload`
     The base config's run-time settings (stacked experts, fused chunk sort, batched Muon, async saves) on mock data,
-    at its micro-batch per GPU with EP = GPUs (8g gives the real setup): 30 iterations straight vs 20 + resume to 30:
-    `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh base`
+    at its micro-batch per GPU with EP = GPUs, 30 iterations straight vs 20 + resume to 30 (8g = the real setup; 1g
+    fails at E=2048, see the 1024-group limit under "Base config"):
+    `run https://github.com/MikeyShechter/Megatron-LM.git main 8g 1h gpu-model B200 cpus 32 mem 256G -- bash clusterbot/env_check.sh base`
     Continuation verified 2026-12-18 (request d99f6fbe6001): attempt 2 started ~1.5 min after attempt 1 exited 75,
     on the same node, with `CLUSTERBOT_ATTEMPT=2`, `CLUSTERBOT_RESUME=1`, and `/work` and `/checkpoint` intact.
   - Megatron training (needs the user's yes on the exact command). Full run of the base config:
