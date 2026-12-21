@@ -113,6 +113,14 @@ fault on a memory-mapped page (shared memory or an mmap'd file). Attempt 2 resum
 exit 0, the run's result is valid (resume is exact). GB200 DeepSeek: val 3.2422, pre-decay 3.3836, MaxVio last 5
 1.67, 442 ms/it, wandb her995tv (both attempts in one run, see the download skill).
 
+QC full post attached (user, 2026-12-21: QC is always full post, attached too; group a of the joint-gradient runs):
+`clusterbot/configs/2048_experts_every1_qc_full_post_attached.yaml`, request 3e158656a28f (commit 0f7737d3c, Slurm
+10361835, one allocation, ~70 min, exit 0), wandb cf6nvfn6: val 3.2456 (pre-decay 3.3875; = QC attached post
+ijcmm82i, 0.0067 behind detached full post r6xctfa6), but MaxVio last 5 19.1 (dispatch 20.5), 543 ms/it. Layer 0
+never balanced (MaxVio 27-31 from 1200 on, against 1.3-3.3 for detached full post) and blew up in the LR decay
+(77 at 5250, 214 at 5400, 181 at 6000); the other 11 layers end at 0.5-1.1. This matches the 2026-11 E=2048 every2
+finding that attached full post never balanced.
+
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
 10360751, 19 min, exit 0 for all five runs). PASSED:
