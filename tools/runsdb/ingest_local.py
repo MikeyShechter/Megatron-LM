@@ -43,6 +43,15 @@ def item_key(item):
     return item.key or "/".join(item.nested_key)
 
 
+def local_machine(wandb_file):
+    """GPU model from the offline run's files/wandb-metadata.json, '' if it has none."""
+    try:
+        with open(os.path.join(os.path.dirname(wandb_file), "files", "wandb-metadata.json")) as f:
+            return C.machine_name(json.load(f).get("gpu"))
+    except (OSError, ValueError):
+        return ""
+
+
 def ingest_run(run_id, files):
     """files: the run's .wandb files in chronological order (a resumed run has several; later wins)."""
     rows, config, summary, info = {}, {}, {}, {}
@@ -84,6 +93,7 @@ def ingest_run(run_id, files):
         "config": C.clean_config(config),
         "summary": summary,
         "source": "local",
+        "machine": local_machine(files[0]),
         "local_dir": files[0].split("/wandb/")[0],
     })
     return n

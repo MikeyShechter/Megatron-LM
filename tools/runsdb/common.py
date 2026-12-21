@@ -39,7 +39,7 @@ METRIC_COLS = [f"{n}_{s}" for n in SUMMARY_METRICS for s in ("final", "last5", "
     "test_loss",
     "iter_time_med",
 ]
-ID_COLS = ["run_id", "sweep", "idx", "label", "name", "tags", "started", "state", "runtime_h", "steps",
+ID_COLS = ["run_id", "sweep", "idx", "label", "name", "machine", "tags", "started", "state", "runtime_h", "steps",
            "rows", "decay_start", "source", "local_dir", "local_exists"]
 # Settings shown as a sweep's fixed setup in sweeps.md and as "fixed:" in q.py runs.
 SETUP = {"num_experts": "E", "moe_router_topk": "k", "moe_router_load_balancing_type": "lb",
@@ -87,6 +87,12 @@ def clean_config(cfg):
             v = v["value"]
         out[k] = v
     return out
+
+
+def machine_name(gpu):
+    """GPU model from wandb's metadata `gpu` field: 'NVIDIA GH200 120GB' -> 'GH200', 'NVIDIA B200' -> 'B200'."""
+    words = (gpu or "").replace("NVIDIA", "").split()
+    return words[0] if words else ""
 
 
 def parse_name(name):

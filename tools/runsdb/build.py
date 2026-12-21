@@ -152,6 +152,7 @@ def runs_table(metas, finals):
         local_dir = m.get("local_dir") or cfg.get("output_dir") or cfg.get("save")
         rows.append({
             "run_id": rid, "sweep": sweep, "idx": idx, "label": label, "name": m["name"],
+            "machine": m.get("machine") or "",
             "tags": ",".join(m["tags"]), "started": f.get("started"), "created_at": m["created_at"],
             "state": m["state"],
             "runtime_h": (m["summary"].get("_runtime") or np.nan) / 3600,
@@ -185,7 +186,8 @@ def sweeps_table(runs):
         nvals = {c: g[c].map(str).nunique() for c in cfg_cols}
         rows.append({
             "sweep": sweep, "date": g["started"].min(), "runs": len(g), "with_history": int((g["rows"] > 0).sum()),
-            "setup": " ".join(f"{s}={g[k].iloc[0]}" for k, s in C.SETUP.items() if k in g and nvals[k] == 1),
+            "setup": " ".join([f"machine={','.join(sorted(set(g['machine']) - {''})) or '?'}"]
+                              + [f"{s}={g[k].iloc[0]}" for k, s in C.SETUP.items() if k in g and nvals[k] == 1]),
             "varies": " ".join(f"{c}={value_list(g[c])}" for c in cfg_cols if nvals[c] > 1),
             "tags": ",".join(sorted({t for ts in g["tags"] for t in ts.split(",") if t})),
         })

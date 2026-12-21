@@ -46,6 +46,11 @@ def run_meta(run):
     }
 
 
+def fetch_machine(run):
+    """GPU model of the run's first node, from the wandb-metadata.json wandb records for every run."""
+    return C.machine_name((run.metadata or {}).get("gpu"))
+
+
 def scan_history_windows(run, page=1000):
     """Every history row, one query per window of `page` steps. wandb's scan_history ends at the first
     window without rows, so a run whose history starts late (one resumed from a checkpoint, e.g. at
@@ -90,9 +95,22 @@ def main():
     t0 = time.time()
     runs = list(wandb.Api(timeout=120).runs(f"{C.ENTITY}/{C.PROJECT}", per_page=200, lazy=False))
     manifest = C.load_manifest()
+    # The machine (GPU model) is read once per run, ~1 s each, and kept in the manifest.
+    need = [run for run in runs if "machine" not in manifest["runs"].get(run.id, {})]
+    if need:
+        print(f"reading the GPU model of {len(need)} runs", flush=True)
+        with ThreadPoolExecutor(args.workers) as ex:
+            futures = {ex.submit(fetch_machine, run): run for run in need}
+            for fut in as_completed(futures):
+                try:
+                    manifest["runs"].setdefault(futures[fut].id, {})["machine"] = fut.result()
+                except Exception:  # retried on the next sync
+                    pass
+        C.write_json(C.MANIFEST, manifest)
     todo = []
     for run in runs:
         meta = run_meta(run)
+        meta["machine"] = manifest["runs"].get(run.id, {}).get("machine", "")
         C.write_json(C.META / f"{run.id}.json", meta)
         sig = f"{meta['heartbeat_at']}|{meta['history_rows']}|{meta['state']}"
         if args.runs and run.id not in args.runs.split(","):

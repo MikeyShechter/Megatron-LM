@@ -110,7 +110,8 @@ def cmd_runs(con, a):
     if df.empty:
         return print("no runs match")
     var = varying(df)
-    lead = ["run_id"] + (["sweep"] if df["sweep"].nunique() > 1 else []) + ["idx"]
+    lead = (["run_id"] + (["sweep"] if df["sweep"].nunique() > 1 else [])
+            + (["machine"] if df["machine"].nunique() > 1 else []) + ["idx"])
     if a.cols:
         cols = lead + a.cols.split(",")
     else:
@@ -121,8 +122,11 @@ def cmd_runs(con, a):
     print(f"{len(df)} runs" + (f"; {len(var)} config keys differ, so the label is shown (pick keys with --cols)"
                                if len(var) > MAX_COLS and not a.cols else ""))
     fixed = [c for c in config_cols(df) if c not in var and (a.fixed or c in C.SETUP) and df[c].notna().all()]
+    fixed = (["machine"] if df["machine"].nunique() == 1 else []) + fixed
     if fixed:
         print("fixed: " + ", ".join(f"{c}={df[c].iloc[0]}" for c in fixed))
+    if df["machine"].nunique() > 1:
+        print("NOTE: these runs ran on different machines (column machine): compare runs of one machine only")
     show(df[list(dict.fromkeys(cols))], a.n)
 
 

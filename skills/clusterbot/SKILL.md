@@ -64,6 +64,17 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
   processes, not the cause. Cause unknown: aux and QB passed the same eval, and no DeepSeek-only collective was
   found in the eval path. The NCCL flight-recorder dump went to the node's /tmp, out of reach.
 
+GB200 (hsg-vs-1, Slurm cluster oci-hsg-cs-001; user 2026-12-21: move there if its checks pass, since it is usually
+much freer, see "Load history"): env check f160a3f24d5d (commit 2211e9830, 8g 1h distributed = 2 x 4 GB200, nodes
+nvl72104-T[08,17], started ~2 min after posting) passed in 261 s. aarch64; GB200 189,471 MiB, driver 580 (CUDA
+13.4), compute capability 10.0 (same as B200); 32 CPUs and 256 GiB per node as requested (952 GiB on the node);
+/work and /checkpoint on Lustre (2.3 GB/s write, 18 TiB free), /tmp local ext4 (20 TiB). Same image and versions as
+svg-1; emerging-optimizers installed in 13 s. NCCL across the 2 nodes (NVLink in the NVL72 rack): 1 GB all-reduce
+663 GB/s busbw over 8 GPUs vs 644 inside one node. Tiny MoE (EP 8): straight vs 20 + resume to 30 identical except
+the logged loss of iteration 22, as on B200; ~49 ms/it. HF: account MikeyShechter; anonymous 1 GiB shard 139 MiB/s,
+with HF's warning that this IP's anonymous downloads near their 30-day quota (prepare_dclm.py downloads
+anonymously). GB200 takes whole 4-GPU nodes only ("minimum 4 per node"), so 8 GPUs = `8g ... distributed`.
+
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
 Requests submitted before the fix keep the old token (184fefa19266). Downloads stay anonymous (`token=False`).
