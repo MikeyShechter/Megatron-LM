@@ -51,6 +51,14 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
   8 B200, 3h checkpoint each, all posted 2026-12-21 ~15:30 Israel time: aux 81ca7f2f04bf, DeepSeek f6d46d1aecac,
   ID 995c207af8ac, QC detach bead5609bebc, QC attached 2e42b751caff (configs
   `clusterbot/configs/2048_experts_every1_<aux|deepseek|id|qc_detach|qc_attached>.yaml`).
+  Queue: aux started 16:22, ID 16:45, DeepSeek ~16:30; QC detach and QC attached still pending at 16:55.
+  DeepSeek f6d46d1aecac (Slurm job 3720085, node nsc-svg-slurm-1-gpu-146) FAILED: trained normally to iteration 150
+  (~535 ms/it, loss 5.199), then hung in the first evaluation: ranks 1-4, 6, 7 waited in one collective
+  (process group 53) for 600 s (`distributed_timeout_minutes` 10) and NCCL aborted; ranks 0 and 5 never joined it
+  and printed nothing. No checkpoint yet (the first save comes after that eval), so train.sh exited 1 and cleaned up.
+  The `FileNotFoundError ... /tmp/cb-<job>-0/pymp-*/listener-*` lines after it are the shutdown of the killed
+  processes, not the cause. Cause unknown: aux and QB passed the same eval, and no DeepSeek-only collective was
+  found in the eval path. The NCCL flight-recorder dump went to the node's /tmp, out of reach.
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
@@ -161,6 +169,12 @@ Clusters and GPUs (no way to choose a cluster in a request; a new request can la
   unlisted or broken.
 - Concurrency: asked 2026-12-21, ClusterBot does not know its per-user limit on queued or running requests, nor
   Slurm's per-account limits on jobs and GPUs: only the operator (advisor) and the cluster admin know.
+- Load (asked 2026-12-21 ~16:40 Israel time): svg-1 has 1,544 B200, of which 5 were free (99.7% allocated, no idle
+  node, at most 4 free GPUs on one node). There is a queue: our 8-GPU requests waited 50-75 min, two were still
+  pending after 1.5 h. svg-1's interactive partition has a submission limit (it blocked ClusterBot's own estimate
+  request); its size is unknown. Requests run under the advisor's account, so that limit and the fair share are
+  shared with everyone else who uses ClusterBot through him. ClusterBot advises the minimum GPUs needed and
+  staggering independent experiments.
 - Up to 32 GPUs on 4 nodes per Git run. 16 GPUs = 4x4 on GB200/GB300, 2x8 elsewhere; ClusterBot picks the split.
   Multi-node needs the word `distributed` in the `run` line (e.g. `16g 6h distributed -- ...`). ClusterBot then
   runs the same command once per node via srun; `clusterbot/launch.sh` starts torchrun for that node's GPUs and
@@ -342,6 +356,9 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
 - Configs follow the run-experiments skill: copy a clean base config, change only the experiment's keys, commit the
   copy. Never edit a committed config to run it.
 - Ask the user before cancelling a job you did not start, and before resubmitting a failed job more than once.
+- Failures (user, 2026-12-21): while a request is pending or running, check it every 10 minutes (the background
+  waits do: they read its thread, where ClusterBot posts every status change; restart them when they time out). If it
+  fails and the cause is known and the fix simple, fix it and rerun without asking. Otherwise tell the user.
 - Test and smoke runs (env checks, upload checks, short pipeline tests): write what they showed in this skill, then
   delete their outputs and checkpoints (HF bucket, local copies). Never upload them to wandb or runsdb (user,
   2026-12-21). Real runs: wandb project `megatron-moe-clusterbot` and its own runsdb mirror, never `megatron-moe`
