@@ -20,6 +20,8 @@
 # Logs of the Megatron runs: outputs/env_check/ (ClusterBot can send them; it refuses files under .cb/).
 #
 # Node 0 prints the full report; the other nodes join the setup, NCCL and Megatron steps.
+# At the end node 0 deletes .cb/ (packages, caches, checkpoints; not in the continuation test's first attempt):
+# only outputs/ can be reached after the request, and the storage is the advisor's (advisor, 2026-12-21: clean up).
 # Never prints token values, and never lists $HOME or shared storage (jobs run under a lab account).
 
 NODE=${SLURM_NODEID:-0}
@@ -80,6 +82,7 @@ if [[ ${1:-} == upload ]]; then
   bash clusterbot/upload.sh "$run" clusterbot/configs/smoke_moe.yaml "$d/final_weights" "$d/train" --upload-check
   rc=$?
   echo "upload exit $rc, $(( $(date +%s) - t_start )) s in all"
+  rm -rf "${CB_DIR:?}"
   exit $rc
 fi
 
@@ -100,6 +103,7 @@ if [[ ${1:-} == base ]]; then
     grep -h -m1 "max allocated" "$LOGS"/smoke_straight_node*.log
     nvidia-smi --query-gpu=name,memory.total --format=csv,noheader | head -1
     ls "$SMOKE/ckpt"
+    rm -rf "${CB_DIR:?}"
     echo "===== done in $(( $(date +%s) - t_start )) s ====="
   fi
   exit 0
@@ -204,6 +208,7 @@ dt = time.time() - t
 print(f"train.0000.bin: {os.path.getsize(p) / 2**30:.2f} GiB in {dt:.1f} s = {os.path.getsize(p) / 2**20 / dt:.0f} MiB/s")
 EOF
   rm -rf "$CB_DIR/data"
+  [[ ${1:-} != continuation ]] && rm -rf "${CB_DIR:?}"
   echo
   echo "===== done in $(( $(date +%s) - t_start )) s ====="
 fi

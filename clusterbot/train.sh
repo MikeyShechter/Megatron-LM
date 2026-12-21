@@ -15,6 +15,9 @@
 #    uploading them with the logs and offline wandb to the private HF bucket MikeyShechter/clusterbot-runs,
 #    folder <date>-<config>-<first Slurm job> (clusterbot/upload.sh);
 #    a newer checkpoint than at the start of this attempt -> 75 (continue); otherwise -> 1.
+# 4. At a final exit (0, or 1 without a finished run) node 0 deletes the checkpoints, data and caches: nothing but
+#    outputs/ can be reached once the request ends, and the storage is the advisor's (advisor, 2026-12-21: clean up).
+#    When training finished but the export or upload failed, it keeps them: the checkpoint is the run's only copy.
 # Logs: outputs/train/attempt<N>_node<M>.log (full) and outputs/train/wandb (offline). The job's stdout shows
 # iteration, validation, checkpoint and error lines.
 
@@ -36,6 +39,11 @@ write_manifest() {  # $1 = iteration
 exit_all() {  # node 0: publish the decision for the other nodes
   echo "$1" > "$DECISION.tmp" && mv "$DECISION.tmp" "$DECISION"
 }
+cleanup() {  # node 0, at a final exit: everything but outputs/ and the decision files (other nodes may still read them)
+  log "deleting checkpoints, data and caches: $(du -sh "$CKPT" "$CB_DIR" 2>/dev/null | awk '{printf "%s %s  ", $2, $1}')"
+  rm -rf "${CKPT:?}"/*
+  find "${CB_DIR:?}" -mindepth 1 -maxdepth 1 ! -name 'decision.*' -exec rm -rf {} +
+}
 
 log "attempt $ATTEMPT, resume=${CLUSTERBOT_RESUME:-0}, job ${SLURM_JOB_ID:-?} on ${SLURM_CLUSTER_NAME:-?} $(hostname), config $CONFIG $*"
 
@@ -44,7 +52,7 @@ if [[ $CB_NODE == 0 ]]; then
   # The run's folder name in the HF bucket, fixed by the first attempt: <date>-<config>-<first Slurm job>.
   [[ -f $CB_DIR/run_name ]] || echo "$(date -u +%y-%m-%d)-$(basename "$CONFIG" .yaml)-${SLURM_JOB_ID:-0}" > "$CB_DIR/run_name"
   if [[ ! -f $DATA/train_paths.txt ]]; then
-    python clusterbot/prepare_dclm.py "$DATA" "$CONFIG" "$@" || { log "data preparation FAILED"; exit_all 1; exit 1; }
+    python clusterbot/prepare_dclm.py "$DATA" "$CONFIG" "$@" || { log "data preparation FAILED"; exit_all 1; cleanup; exit 1; }
   fi
 else
   until [[ -f $DATA/train_paths.txt || -f $DECISION ]]; do sleep 10; done
@@ -87,9 +95,11 @@ it=$(latest)
 if [[ -f $CKPT/done ]]; then
   log "training finished at iteration $it"
   exit_all 0
-  python clusterbot/export_weights.py "$CKPT" "$CKPT/final_weights" || exit 1
-  bash clusterbot/upload.sh "$(cat "$CB_DIR/run_name")" "$CONFIG" "$CKPT/final_weights" "$LOGS" "$@"
-  exit $?
+  python clusterbot/export_weights.py "$CKPT" "$CKPT/final_weights" || { log "export FAILED: keeping $CKPT"; exit 1; }
+  bash clusterbot/upload.sh "$(cat "$CB_DIR/run_name")" "$CONFIG" "$CKPT/final_weights" "$LOGS" "$@" \
+    || { rc=$?; log "upload FAILED: keeping $CKPT"; exit $rc; }
+  cleanup
+  exit 0
 elif (( it > start_it )); then
   write_manifest "$it"
   log "checkpoint at iteration $it: exit 75, ClusterBot continues in a new allocation if the run has \"checkpoint\""
@@ -98,5 +108,6 @@ elif (( it > start_it )); then
 else
   log "no new checkpoint in this attempt: exit 1"
   exit_all 1
+  cleanup
   exit 1
 fi

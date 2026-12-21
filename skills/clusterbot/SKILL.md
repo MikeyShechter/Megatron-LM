@@ -77,8 +77,18 @@ time limit. Design
   every2 config (~1.9B parameters; a full checkpoint would be ~19 GB). HF storage is limited: no pre-decay or full
   checkpoints unless the user asks (user, 2026-12-19). `clusterbot/export_weights.py` writes that weights-only
   checkpoint (DCP subset; whether Megatron can load it back is untested). The pre-decay checkpoint is still saved
-  and kept in `/checkpoint` on the cluster (not uploaded): `save_pre_decay` defaults to on and its flag is
-  store_true, so leaving it out of the config does not turn it off (the test saved iteration 429 = 600 - 171).
+  in `/checkpoint` during the run (not uploaded, and deleted at the end like everything else): `save_pre_decay`
+  defaults to on and its flag is store_true, so leaving it out of the config does not turn it off (the test saved
+  iteration 429 = 600 - 171).
+- Cleanup (advisor via the user, 2026-12-21: clean the storage there if we can): only `outputs/` can be reached
+  after a request ends, so at a final exit node 0 of train.sh deletes `/checkpoint/*` and `.cb/` (data, caches,
+  packages; it keeps the `decision.*` files other nodes may still read). Exceptions: exit 75 (the next attempt needs
+  them) and a finished run whose export or upload failed (the checkpoint is its only copy). The env checks delete
+  `.cb/` at the end too (not in the continuation test's first attempt). `outputs/` (logs, offline wandb) stays.
+  Requests run before this (commit of 2026-12-21) left their files, and only the advisor can delete them (dirs
+  `.clusterbot/<request-id>/` on his account): the big ones are c284bf8572c3 (first every1 run, ~95 GB once
+  finished: two ~35 GB checkpoints, final weights, 13 GB data), 184fefa19266 (~43 GB), 868f5e28078b and
+  7968b4df7dd6 (~36 GB each); the other env checks are under 1 GB each.
 - Upload: node 0 of the last attempt installs huggingface_hub 2.6 (buckets; the image has 1.33) into a separate
   `--target` dir and runs `clusterbot/upload_run.py` (both in `clusterbot/upload.sh`): private HF bucket `MikeyShechter/clusterbot-runs` (user's
   choice: private, 2026-12-19), folder `<YY-MM-DD>-<config>-<first Slurm job>` with `final_weights/`, `train/`
@@ -288,7 +298,8 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
 - Wait in the background (user, 2026-12-21), so the user can keep working with you meanwhile: run
   `~/clusterbot-mcp/run.sh --wait <request_ts> <last_seen_ts> "<regex>" <max seconds>` with the Bash tool's
   `run_in_background` (timeout up to 7200000 ms; max seconds a bit less). It is our read-only addition to the
-  server (2026-12-21; backup of the original next to it): it only reads the request's thread, polls every 30 s,
+  server (2026-12-21; backup of the original next to it): it only reads the request's thread, polls every 10 min
+  (user: 30 s was too often),
   prints new messages as they come, and exits 0 on the first one matching the regex (2 on timeout, printing
   `last_seen_ts` to continue from). E.g. regex `RUNNING|FAILED|CANCEL` while queued, then
   `COMPLETED|FAILED|CANCEL|TIMEOUT|PREEMPT|exit` while running. `run.sh` loads the token without printing it.
