@@ -39,6 +39,9 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
 - Training job: the 600-iteration test passed on 2026-12-20 (184fefa19266, see "Training job" below).
 - Base config on 1 x 8 B200 with the run-time settings: `env_check.sh base` passed on 2026-12-21 (868f5e28078b,
   mock data, see "Base config" below).
+- First real run (user, 2026-12-21: every1 should be the paper setting; start with standard QB with EQB): request
+  c284bf8572c3, commit ba1253ba6, `clusterbot/configs/2048_experts_every1_qb_eqb.yaml`, 8 B200, 3h checkpoint;
+  queued ~7 min, running since 2026-12-21 ~11:58 Israel time (Slurm job 3718025).
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
@@ -282,7 +285,17 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
 
 - Queue waits so far: 1 B200 for 1 h waited ~25 min (2026-12-18); 16 B200 for 2 h checkpoint waited 15.7 h
   (2026-12-19). The env check itself takes ~2-3 min.
-- Keep each `wait_for_clusterbot` under ~1500 s: the MCP client aborts a call silent for 1800 s.
+- Wait in the background (user, 2026-12-21), so the user can keep working with you meanwhile: run
+  `~/clusterbot-mcp/run.sh --wait <request_ts> <last_seen_ts> "<regex>" <max seconds>` with the Bash tool's
+  `run_in_background` (timeout up to 7200000 ms; max seconds a bit less). It is our read-only addition to the
+  server (2026-12-21; backup of the original next to it): it only reads the request's thread, polls every 30 s,
+  prints new messages as they come, and exits 0 on the first one matching the regex (2 on timeout, printing
+  `last_seen_ts` to continue from). E.g. regex `RUNNING|FAILED|CANCEL` while queued, then
+  `COMPLETED|FAILED|CANCEL|TIMEOUT|PREEMPT|exit` while running. `run.sh` loads the token without printing it.
+  `wait_for_clusterbot` blocks the conversation: use it only for short waits (under ~1500 s: the MCP client aborts
+  a call silent for 1800 s).
+- While a request runs, ClusterBot sends neither its stdout nor files under `outputs/` ("only after the run
+  finishes", 2026-12-21): progress of a running job can't be seen, only its status.
 
 - ClusterBot answers in the request's thread: request ID, then QUEUED / RUNNING / FAILED / finished. Keep checking
   with `wait_for_clusterbot(request_ts, since_ts=<last_seen_ts>, until_regex="finished|failed|error|cancel")`.
