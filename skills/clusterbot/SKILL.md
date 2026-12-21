@@ -166,8 +166,8 @@ time limit. Design
   `.clusterbot/<request-id>/` on his account; list sent to the user for him on 2026-12-21): the big ones are
   c284bf8572c3 (first every1 run, ~95 GB: two ~35 GB checkpoints, final weights, 13 GB data), 184fefa19266
   (~43 GB), 868f5e28078b and 7968b4df7dd6 (~36 GB each), all on svg-1; the other env checks are under 1 GB each
-  (svg-1: a7ebfd91f524, d99f6fbe6001, 4664061435df, 8a3b3a6df4be, d26c100486c3, 363393f59ece; failed before
-  running, other clusters: e2fb8efd7e24 and b3e64cc7b271 on hel (H100), 4513df0c876d on a GB300 cluster).
+  (svg-1: a7ebfd91f524, d99f6fbe6001, 4664061435df, 8a3b3a6df4be, d26c100486c3, 363393f59ece; hel (H100):
+  b3e64cc7b271; failed before running: e2fb8efd7e24 on hel, 4513df0c876d on a GB300 cluster).
 - Upload: node 0 of the last attempt installs huggingface_hub 2.6 (buckets; the image has 1.33) into a separate
   `--target` dir and runs `clusterbot/upload_run.py` (both in `clusterbot/upload.sh`): private HF bucket `MikeyShechter/clusterbot-runs` (user's
   choice: private, 2026-12-19), folder `<YY-MM-DD>-<config>-<first Slurm job>` with `final_weights/`, `train/`
