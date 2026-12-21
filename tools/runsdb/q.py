@@ -69,7 +69,7 @@ def config_cols(df):
 
 
 def varying(df):
-    return [c for c in config_cols(df) if df[c].astype(str).nunique() > 1]
+    return [c for c in config_cols(df) if df[c].map(str).nunique() > 1]  # map(str): NaN -> 'nan' (pandas 3 keeps NaN)
 
 
 def labels(runs):
@@ -97,7 +97,7 @@ def cmd_sweeps(con, a):
     if a.since:
         df = df[df["date"] >= pd.Timestamp(a.since)]
     if a.grep:
-        df = df[df.astype(str).apply(" ".join, axis=1).map(lambda s: re.search(a.grep, s) is not None)]
+        df = df[df.apply(lambda c: c.map(str)).apply(" ".join, axis=1).map(lambda s: re.search(a.grep, s) is not None)]
     for r in df.head(a.n).itertuples():
         print(f"{r.date:%Y-%m-%d} {r.sweep} ({r.runs}) {r.setup} | varies: {r.varies or '-'}"
               + (f" | tags: {r.tags}" if r.tags else ""))

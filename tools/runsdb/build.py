@@ -174,7 +174,7 @@ def runs_table(metas, finals):
 
 
 def value_list(col):
-    v = sorted(col.astype(str).unique())
+    v = sorted(col.map(str).unique())  # map(str): NaN -> 'nan' on every pandas version
     return "[" + ",".join(v[:8]) + (f",...+{len(v) - 8}" if len(v) > 8 else "") + "]"
 
 
@@ -182,7 +182,7 @@ def sweeps_table(runs):
     cfg_cols = [c for c in runs.columns if c not in C.ID_COLS and c not in C.METRIC_COLS]
     rows = []
     for sweep, g in runs.groupby("sweep", sort=False):
-        nvals = {c: g[c].astype(str).nunique() for c in cfg_cols}
+        nvals = {c: g[c].map(str).nunique() for c in cfg_cols}
         rows.append({
             "sweep": sweep, "date": g["started"].min(), "runs": len(g), "with_history": int((g["rows"] > 0).sum()),
             "setup": " ".join(f"{s}={g[k].iloc[0]}" for k, s in C.SETUP.items() if k in g and nvals[k] == 1),
