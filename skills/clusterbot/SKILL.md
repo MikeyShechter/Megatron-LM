@@ -37,6 +37,8 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
   waited 15.7 h (posted 2026-12-19 15:40, started 2026-12-20 07:23, Israel time). Its continuation's second
   allocation started ~4 min after the first ended.
 - Training job: the 600-iteration test passed on 2026-12-20 (184fefa19266, see "Training job" below).
+- Base config on 1 x 8 B200 with the run-time settings: `env_check.sh base` passed on 2026-12-21 (868f5e28078b,
+  mock data, see "Base config" below).
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
@@ -97,7 +99,15 @@ time limit. Design
   Megatron exits on every path and before it writes `done`, so train.sh's manifest and export see only complete
   checkpoints. Stacked experts need at most 1024 local experts per GPU: `torch._grouped_mm` raises "Can't process
   more than 1024 groups" otherwise (1 B200 with all 2048 experts, request 363393f59ece, 2026-12-21), so E=2048 needs
-  EP >= 2. `env_check.sh base` tests the config's run-time settings on mock data. The 600-iteration test ran the old 2 x 8 setup (EP 16,
+  EP >= 2. `env_check.sh base` (mock data, 1 x 8 B200, micro-batch 64, EP 8, 30 iterations straight vs 20 +
+  resume to 30) passed on 2026-12-21 as request 868f5e28078b (commit 2641786a2): 341 ms/iteration median at global
+  batch 512 (mock data, which the model learns to loss 0.02, so routing and speed on real data may differ); peak
+  memory 75.6 GB allocated of 183 GB per GPU after iteration 1; saves at 20, 25 (pre-decay) and 30 with the async
+  persistent worker; `done` written. Iterations 21-30 identical to the straight run except the logged loss of
+  iteration 22 (as in the earlier smoke test), and identical across two requests. The first try of this check
+  (7968b4df7dd6) crashed at the very end: pretrain finished wandb before finalizing the last async save, whose
+  callback logs the checkpoint to wandb, so `done` was never written (a real run would have exited 75 instead of
+  0). Fixed in 2641786a2. The 600-iteration test ran the old 2 x 8 setup (EP 16,
   micro-batch 32). Experiments copy it and change only their keys.
 
 ## What we know about ClusterBot's clusters
