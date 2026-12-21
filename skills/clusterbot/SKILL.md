@@ -179,10 +179,15 @@ Clusters and GPUs (no way to choose a cluster in a request; a new request can la
   [thread regex]`, our read-only addition that dumps the channel and the matching threads): free B200 on svg-1 (of
   1,544) were 0-6 in 10 of 18 snapshots, median 2 over the 13 that also have GB200, with spikes to 368 (11-21) and
   764 (12-06). Free GB200 on hsg-vs-1 in those 13: median 184, range 4-1,304, idle 4-GPU nodes 8-112 when reported.
-  GB200 had more free in 12 of 13 (not on 12-12: B200 37, GB200 4). Lab mates' 8-B200 requests were refused on
-  12-08 ("No candidate passed Slurm's interactive resource check", `QOSMaxSubmitJobPerUserLimit`): every request
-  runs as the same Slurm user, so that per-user submit limit is shared by the whole lab. The inventory query often
-  fails on some or all clusters; just ask again later.
+  GB200 had more free in 12 of 13 (not on 12-12: B200 37, GB200 4). The inventory query often fails on some or all
+  clusters; just ask again later.
+- Submit limit: Slurm's `QOSMaxSubmitJobPerUserLimit` (cap on one Slurm user's running + pending jobs in the QoS)
+  refused a lab mate's H200 request on nrt-1 (12-08) and B200 requests on svg-1 (12-19, twice). Its value was never
+  reported (ClusterBot can't read it; the cluster admin can). On 12-07 a lab mate's first 8 identical 8-H200
+  requests were accepted and the next 2 refused, so on nrt-1 it may be ~8-10 jobs. Every request runs as the same
+  Slurm user (the advisor's; account `nemotron_reason_inductive`, QoS `interactive`, partition `batch` up to 4 h,
+  `batch_long` beyond), so the whole lab shares the limit. Refusals read "No candidate passed Slurm's interactive
+  resource check"; that message alone doesn't say whether a limit or a lack of free nodes caused it.
 - Up to 32 GPUs on 4 nodes per Git run. 16 GPUs = 4x4 on GB200/GB300, 2x8 elsewhere; ClusterBot picks the split.
   Multi-node needs the word `distributed` in the `run` line (e.g. `16g 6h distributed -- ...`). ClusterBot then
   runs the same command once per node via srun; `clusterbot/launch.sh` starts torchrun for that node's GPUs and
