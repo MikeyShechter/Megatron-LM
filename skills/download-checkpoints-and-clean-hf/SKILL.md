@@ -49,8 +49,8 @@ $P clusterbot/hf_runs.py clean <run> [<run>]      # or --all; deletes from the b
 1. `list`. Show the user the bucket size and the runs.
 2. `download` the runs the user wants (all of them, unless they say otherwise). Check that each one says
    `complete`.
-3. `clean` those runs. Deleting from HF can't be undone: when the user asked to download and clean, that is the
-   go-ahead for the runs that downloaded completely. If they only asked to download, ask before cleaning.
+3. `clean` every run whose local copy is complete, without asking: always delete a run from HF once its local
+   copy is complete (user, 2026-12-21). `clean` itself refuses runs whose local copy is incomplete.
 4. Report: runs downloaded (local path), runs deleted, bucket size before and after.
 
 ## After downloading: wandb and runsdb (user, 2026-12-21)
