@@ -1,7 +1,8 @@
 # Base config for ClusterBot runs: the JSC base configs/2048_experts_fd_base.yaml (E=2048, k=2, MoE every 2nd
 # layer, Muon, 6000 iterations, WSD) as flat keys for pretrain_gpt.py --config, run by clusterbot/train.sh.
-# Differences from JSC: data (DCLM stream from HF, added by train.sh), EP over 16 GPUs as 2 x 8 B200, no pre-decay
-# checkpoint, own wandb project. ClusterBot runs are compared only with each other.
+# Differences from JSC: data (DCLM stream from HF, added by train.sh), EP over 16 GPUs as 2 x 8 B200, pre-decay
+# checkpoint not uploaded, own wandb project, the large-scale plan's run-time settings (below). ClusterBot runs are
+# compared only with each other.
 # For an experiment, copy this file and change only the experiment's keys (run-experiments skill).
 tokenizer_type: NullTokenizer
 vocab_size: 50277             # GPT-NeoX tokenizer vocab size; data is already tokenized.
@@ -57,9 +58,17 @@ global_batch_size: 512
 train_iters: 6000
 bf16: true
 seed: 1000
-deterministic_mode: true
+deterministic_mode: true     # kept for now (user, 2026-12-21); it rules out fused attention and fused cross-entropy
 attention_backend: unfused
 cross_entropy_loss_fusion: false
+# Run-time settings decided in the large-scale plan: same algorithm, losses may differ numerically (user, 2026-12-21).
+muon_ns_batch_size: 1024      # batched Newton-Schulz over same-shape matrices
+moe_stacked_experts: true     # local experts as one stacked tensor per linear, one torch._grouped_mm
+moe_fused_sort_chunks: true   # TE's fused sort by local expert after/before the all-to-all (not moe_permute_fusion)
+overlap_grad_reduce: true
+async_save: true              # needs the persistent worker; mcore = Megatron's own async saver
+use_persistent_ckpt_worker: true
+async_strategy: mcore
 tensor_model_parallel_size: 1
 pipeline_model_parallel_size: 1
 expert_model_parallel_size: 16 # One EP group across all 16 GPUs; 128 local experts/GPU.
