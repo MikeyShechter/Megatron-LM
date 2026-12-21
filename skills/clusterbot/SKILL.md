@@ -56,6 +56,9 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
   (pre-decay 3.3908), MaxVio last 5 evals 1.77, dispatch MaxVio 3.12 (EP 8; Jupiter's EP differs, so dispatch
   values don't compare). Jupiter every1 aux λ1, 5 seeds: 3.2427-3.2536, MaxVio 2.00-2.23. wandb u0m7sxc7; local copy
   `~/research/clusterbot-runs/26-12-21-2048_experts_every1_aux-3720063`; deleted from HF.
+  ID 995c207af8ac (Slurm job 3720098): exit 0, median 449 ms/it; val loss 3.2340 (pre-decay 3.3754), MaxVio last 5
+  evals 1.91, dispatch 4.00 (Jupiter every1 ID, 5 seeds: 3.2327-3.2473, MaxVio 1.37-1.87). wandb owrs02t6; local
+  copy in `~/research/clusterbot-runs/26-12-21-2048_experts_every1_id-3720098`; deleted from HF.
   DeepSeek f6d46d1aecac (Slurm job 3720085, node nsc-svg-slurm-1-gpu-146) FAILED: trained normally to iteration 150
   (~535 ms/it, loss 5.199), then hung in the first evaluation: ranks 1-4, 6, 7 waited in one collective
   (process group 53) for 600 s (`distributed_timeout_minutes` 10) and NCCL aborted; ranks 0 and 5 never joined it
