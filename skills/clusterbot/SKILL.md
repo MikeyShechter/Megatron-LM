@@ -86,6 +86,11 @@ only within one machine, runsdb column `machine`). Posted 2026-12-21 17:48-18:34
 posting), aux 270928f446fd (same), DeepSeek a73d93b51128 (pending), ID 27b83b10f7dc, QC detach 39b78467a741, QC
 attached aa75625907cf. The queued B200 QC runs (bead5609bebc, 2e42b751caff) were cancelled; B200 ID 995c207af8ac
 was let finish (~10 min left): QB, aux and ID on B200 stay as a B200 set.
+GB200 results (each one allocation, ~1 h, exit 0; data 13.4 GiB in 11-18 s despite HF's anonymous-quota warning;
+17 files uploaded, one more than on B200: node 1's log): aux 270928f446fd (Slurm 10344408) val 3.2462, pre-decay
+3.3861, MaxVio last 5 1.47, 441 ms/it, wandb xnokza6e; QB EQB 62d2f92a5f7b (Slurm 10344278) val 3.2389, pre-decay
+3.3778, MaxVio last 5 1.29, 494 ms/it, wandb yfytf8yy. Same configs on B200: aux 3.2512, QB 3.2373, so the machine
+moves val loss by ~0.005, about a seed's spread.
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
