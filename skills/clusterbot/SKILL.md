@@ -41,7 +41,7 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
   mock data, see "Base config" below).
 - First real run (user, 2026-12-21: every1 should be the paper setting; start with standard QB with EQB): request
   c284bf8572c3, commit ba1253ba6, `clusterbot/configs/2048_experts_every1_qb_eqb.yaml`, 8 B200, 3h checkpoint;
-  queued ~7 min, running since 2026-12-21 ~11:58 Israel time (Slurm job 3718025).
+  posted 13:50, running since 13:58 Israel time on 2026-12-21 (Slurm job 3718025).
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
