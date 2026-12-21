@@ -34,14 +34,24 @@ Works on B200 (svg-1), each shown by an env-check request of 2026-12-18 (details
 - Continuation: a job that writes the manifest and exits 75 gets a new allocation on the same node ~1.5 min later,
   with `/work` and `/checkpoint` intact (d99f6fbe6001).
 - Queue waits: 1 GPU 2-50 min; 2 nodes ~1 h on 2026-12-18, but the 2-node test 184fefa19266 (16g 2h checkpoint)
-  was still PENDING after 9 h on 2026-12-19.
+  waited 15.7 h (posted 2026-12-19 15:40, started 2026-12-20 07:23, Israel time). Its continuation's second
+  allocation started ~4 min after the first ended.
+- Training job: the 600-iteration test passed on 2026-12-20 (184fefa19266, see "Training job" below).
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
 Requests submitted before the fix keep the old token (184fefa19266). Downloads stay anonymous (`token=False`).
 
-Training job: written 2026-12-19 (`clusterbot/train.sh`). First test, request 184fefa19266 (commit 43256419a, from
-before the upload existed), queued 2026-12-19. The upload to HF (`clusterbot/upload_run.py`) is untested. Design
+Training job: written 2026-12-19 (`clusterbot/train.sh`). First test passed 2026-12-20: request 184fefa19266
+(commit 43256419a, from before the upload existed; svg-1, 2 x 8 B200), 600 iterations with `--exit-interval 400`.
+Attempt 1 trained to 400 and exited 75; attempt 2 (Slurm job 3681763, same cluster) resumed at 401, finished 600
+(val loss 3.887 on val.bin), exported the weights (3.54 GiB kept, 14.29 GiB optimizer state dropped, in
+`/checkpoint/final_weights`) and exited 0. Speed: ~1.0-1.15 s per iteration at global batch 512 once running
+(first iteration after a resume 10.5 s, attempt start to iteration 401 ~80 s), so the 6000-iteration base config
+needs ~2 h of training plus evals and saves (~20-35 s each, every 150 iterations), roughly 2.5 h in all. ClusterBot's
+status kept showing "last saved progress 400" after attempt 2 ended, although node 0 updates the manifest every
+60 s; it probably shows only the progress it recorded at the last continuation. Still untested: the upload to HF
+(`clusterbot/upload_run.py`), loading the exported weights back, and Slurm's SIGUSR1 at a real time limit. Design
 (user's decisions, 2026-12-18 and 2026-12-19):
 - Data: public pre-tokenized DCLM, HF dataset `a9lim/dclm-100b-neox` pinned to revision 7466faf (ODC-By;
   GPT-NeoX-20B tokens, EOD 0; one uint32 stream in 2^28-token (1 GiB) shards `train.NNNN.bin`, plus a held-out
@@ -56,7 +66,9 @@ before the upload existed), queued 2026-12-19. The upload to HF (`clusterbot/upl
   upload to HF only the final checkpoint's model weights (bf16, no optimizer state): ~4 GB for the 2048-expert
   every2 config (~1.9B parameters; a full checkpoint would be ~19 GB). HF storage is limited: no pre-decay or full
   checkpoints unless the user asks (user, 2026-12-19). `clusterbot/export_weights.py` writes that weights-only
-  checkpoint (DCP subset; whether Megatron can load it back is untested).
+  checkpoint (DCP subset; whether Megatron can load it back is untested). The pre-decay checkpoint is still saved
+  and kept in `/checkpoint` on the cluster (not uploaded): `save_pre_decay` defaults to on and its flag is
+  store_true, so leaving it out of the config does not turn it off (the test saved iteration 429 = 600 - 171).
 - Upload: node 0 of the last attempt installs huggingface_hub 2.6 (buckets; the image has 1.33) into a separate
   `--target` dir and runs `clusterbot/upload_run.py`: private HF bucket `MikeyShechter/clusterbot-runs` (user's
   choice: private, 2026-12-19), folder `<YY-MM-DD>-<config>-<first Slurm job>` with `final_weights/`, `train/`
@@ -70,7 +82,8 @@ before the upload existed), queued 2026-12-19. The upload to HF (`clusterbot/upl
   than at the attempt's start -> 75; else 1. Untested: whether Slurm's SIGUSR1 reaches the job (the first test
   forces the continuation with `--exit-interval` instead).
 - Base config: `clusterbot/configs/2048_experts_every2.yaml` = JSC's `configs/2048_experts_fd_base.yaml` as flat keys
-  minus data paths, split and save_pre_decay, EP 16 for 2 x 8 B200. Experiments copy it and change only their keys.
+  minus data paths, split and save_pre_decay (which stays on: its default), EP 16 for 2 x 8 B200. Experiments copy
+  it and change only their keys.
 
 ## What we know about ClusterBot's clusters
 
@@ -225,13 +238,15 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
     on the same node, with `CLUSTERBOT_ATTEMPT=2`, `CLUSTERBOT_RESUME=1`, and `/work` and `/checkpoint` intact.
   - Megatron training (needs the user's yes on the exact command). Full run of the base config:
     `run https://github.com/MikeyShechter/Megatron-LM.git main 16g 8h distributed checkpoint gpu-model B200 cpus 32 mem 256G -- bash clusterbot/train.sh clusterbot/configs/2048_experts_every2.yaml`
-    First test, 600 iterations with one forced continuation (exit at 400, resume, finish, export):
+    First test, 600 iterations with one forced continuation (exit at 400, resume, finish, export); passed
+    2026-12-20 as 184fefa19266, without the upload (older commit):
     `run https://github.com/MikeyShechter/Megatron-LM.git main 16g 2h distributed checkpoint gpu-model B200 cpus 32 mem 256G -- bash clusterbot/train.sh clusterbot/configs/2048_experts_every2.yaml --train-iters 600 --lr-wsd-decay-iters 171 --exit-interval 400`
     `--exit-interval` must not divide `--train-iters`: Megatron's exit at the last iteration skips the `done` marker.
 
 ## Following a request
 
-- Queue waits so far: 1 B200 for 1 h waited ~25 min (2026-12-18). The env check itself takes ~2-3 min.
+- Queue waits so far: 1 B200 for 1 h waited ~25 min (2026-12-18); 16 B200 for 2 h checkpoint waited 15.7 h
+  (2026-12-19). The env check itself takes ~2-3 min.
 - Keep each `wait_for_clusterbot` under ~1500 s: the MCP client aborts a call silent for 1800 s.
 
 - ClusterBot answers in the request's thread: request ID, then QUEUED / RUNNING / FAILED / finished. Keep checking
