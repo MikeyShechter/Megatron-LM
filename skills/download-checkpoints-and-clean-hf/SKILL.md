@@ -64,6 +64,12 @@ $P clusterbot/hf_runs.py clean <run> [<run>]      # or --all; deletes from the b
   `RUNSDB_PROJECT=megatron-moe-clusterbot tools/runsdb/sync.py`. wandb needs a minute or two after `wandb sync` to
   serve the whole history: a mirror built right away can stop halfway (the first run showed 3450 of 6000 steps).
   Check `steps` with `q.py runs`, and if it is short, wait and run `sync.py --force`.
+- A run that continued (exit 75, another allocation) has one offline wandb run per attempt in `train/wandb/wandb/`.
+  Sync them into ONE wandb run, in order, one call each: `wandb sync --id <attempt 1's run id> -e mikeyshechter -p
+  megatron-moe-clusterbot <offline-run dir>`, first attempt 1's dir, then attempt 2's, ... (passing several dirs
+  in one call stops at the first error). A killed attempt's file ends with "an incomplete record": wandb says so,
+  and still uploads everything before it. Then `sync.py --force --runs <id>` and check steps = 6000 and 40 evals
+  (DeepSeek GB200, 2026-12-21: her995tv + cgvu3axb).
 - Run names: train.sh names the wandb run like its bucket folder, `<YY-MM-DD>-<config>-<first Slurm job>`, which
   runsdb takes as the sweep name. The first run (26-12-21, request c284bf8572c3) still logged the bare config name
   (runsdb would read `2048_...` as run index 2048); it was renamed on wandb after the sync.

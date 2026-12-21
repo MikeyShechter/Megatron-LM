@@ -97,6 +97,13 @@ and allocation 2 (Slurm 10348565) resumed from 1200 at 19:14 (~25 min for ~1200 
 after the save at 1200, train.sh then exiting 75 because the checkpoint had advanced). Logs only after the request
 ends. With the B200 hang at the first eval, DeepSeek hung on both machines, and none of the other 5 every1 runs did
 in ~200 evals: probably a DeepSeek-specific code path, not hardware. Cause still unknown.
+Its logs (in the HF upload, `train/attempt<N>_node<M>.log`): in attempt 1, global rank 7 (node 1, local rank 3)
+died with SIGBUS (exit -7) at 09:03:44 cluster time, right after the eval at 1200 and as node 0 logged the async
+save of 1200 as complete; node 1's torchrun stopped its other ranks, node 0's 4 ranks waited 600 s in a collective
+and aborted. On B200 (one node) no rank reported SIGBUS: ranks 0 and 5 just never joined. SIGBUS usually means a
+fault on a memory-mapped page (shared memory or an mmap'd file). Attempt 2 resumed at 1201 and finished 6000 with
+exit 0, the run's result is valid (resume is exact). GB200 DeepSeek: val 3.2422, pre-decay 3.3836, MaxVio last 5
+1.67, 442 ms/it, wandb her995tv (both attempts in one run, see the download skill).
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
