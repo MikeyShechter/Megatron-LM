@@ -512,6 +512,37 @@ masks are those of the same run without forcing.
 - The held-out counterparts: `train/vio/MaxVioBatch` of the forced step (the training batch routed with the new bias)
   and the `vio/*` of the evaluation after a `qb_force_eval` refit.
 
+## qb_refit/* (per-step QB bias refits; added 2026-12-20; megatron/training/qb_refit.py)
+Logged every step in QB runs with `--moe-qb-layerwise-refit` or `--moe-qb-stored-inputs N`. Both replace QB's update
+on the forward's scores (finalize_model_grads) and run where it runs: after the backward pass, before the optimizer
+step, with the weights the step's batch was routed with. The new biases route the next step. Each takes QB's usual
+update (`moe_quantile_bias_iterations` dual steps from the current bias, quantiles pooled over the data-parallel
+group, EMA, centering; `moe_utils.qb_refit_bias`), on other scores:
+- layer-by-layer refit: a forward pass without gradients over the step's batch plus `moe_qb_refit_extra_batches`
+  global batches (train split shuffled with `qb_force_data_seed`, separate from the training data), stopping after
+  the last QB router. Each router refits on the pass's scores at its layer and routes the pass with the new bias, so
+  later layers see inputs routed with the earlier layers' new biases. The pass replays the step's dropout masks.
+- stored inputs: the router inputs of the last N training micro-batches (this step's included), scored with the
+  current router weights. Their inputs are stale (computed at their own step).
+
+Keys (MaxVio = E·max_e f_e − 1 on the selections of all ranks; mean over MoE layers, and per layer as
+`.../Layer N`, N = 0-based global layer index as in `vio/MaxVio/Layer N`):
+- `qb_refit/start_MaxVio`: the refit's batches under the bias before the refit. In the layer-by-layer pass the
+  earlier layers already have their new bias.
+- `qb_refit/fit_MaxVio`: the refit's batches under the new bias (in-sample). In the layer-by-layer pass this is the
+  pass's actual routing, layer interaction included.
+- `qb_refit/fit_MaxVio_step_batch`: the step's own batch alone under the new bias (equal to fit_MaxVio when the
+  refit has nothing else).
+- `qb_refit/fit_MaxVio_oldest_batch` (stored inputs only): the oldest kept batch under the new bias.
+- `qb_refit/first_step_rms`, `qb_refit/last_step_rms`: RMS over experts of the bias change in the first and the last
+  dual step, common shift removed. last_step_rms → 0 means the dual steps converged.
+- `qb_refit/pool_batches`: batches in the refit (1 + extra batches; for stored inputs, how many are kept yet).
+- `qb_refit/seconds`: wall time of the refit (synchronized), included in `iteration-time`. `qb_refit/data_seconds`
+  (layer-by-layer with extra batches): of that, the wait for the extra batches.
+- `qb_refit/max_allocated_gib`: `torch.cuda.max_memory_allocated()` so far (rank holding the wandb writer).
+- Held-out balance of the new bias: `train/vio/MaxVioBatch` of the next step (a batch the bias has not seen) and
+  the `vio/*` of the evaluations. The bias change per step is also in `train/expert_bias/*`.
+
 ## Downstream tasks (validation sets added after "regular"; run at every eval; `--skip-task-eval` turns them off)
 - `--task-eval-tasks dclm-core-22` means 20 lm-eval-harness tasks:
   - ARC-e/c, BoolQ, CSQA, COPA, HellaSwag, OBQA, PIQA, Winogrande, WSC273

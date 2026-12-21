@@ -1187,10 +1187,15 @@ def _global_expert_kth_smallest(
     num_bins: int = 1000,
     value_range: Optional[tuple] = None,
     extra_sum: Optional[torch.Tensor] = None,
+    row_offset: Optional[torch.Tensor] = None,
 ):
     """Each expert's kth-smallest value over the valid tokens of every rank in `group`.
 
     Only per-expert histograms are all-reduced; no values are gathered.
+
+    `row_offset`: a [tokens] float32 tensor; the values are then values[t, e] - row_offset[t]
+    (quantile balancing's margins scores - alpha). The "exact" kernels count them without
+    materializing them; otherwise they are computed first. The result is the same either way.
 
     `extra_sum`: an integer tensor to sum over `group` as well, e.g. this rank's tokens per expert;
     the function then returns (values, summed tensor). With method "exact" it rides on the first
@@ -1216,8 +1221,16 @@ def _global_expert_kth_smallest(
     """
     with torch.no_grad():
         values = values.detach().float()
+        if row_offset is not None:
+            row_offset = row_offset.detach().float().reshape(-1)
         if valid_tokens is not None and not bool(valid_tokens.all()):
-            values = values[valid_tokens.detach().bool()]
+            keep = valid_tokens.detach().bool()
+            values = values[keep]
+            if row_offset is not None:
+                row_offset = row_offset[keep]
+        if row_offset is not None and method != "exact":
+            values = values - row_offset.unsqueeze(1)
+            row_offset = None
         num_experts = values.size(1)
         distributed = group is not None and group.size() > 1
 
@@ -1251,13 +1264,20 @@ def _global_expert_kth_smallest(
         if method == "exact":
             # With the kernels: raw-order byte counts, and the two bin selections in one launch
             # each. The values are the same as on the PyTorch path below.
-            raw_counts = qc_kernels.bf16_byte_counts(values, dtype=torch.int32)
+            raw_counts = qc_kernels.bf16_byte_counts(
+                values, dtype=torch.int32, row_offset=row_offset
+            )
+            if raw_counts is None and row_offset is not None:
+                values = values - row_offset.unsqueeze(1)
+                row_offset = None
             if raw_counts is not None:
                 raw_counts, extra_sum = all_reduce_counts(raw_counts, extra_sum)
                 selected = qc_kernels.select_high_byte(raw_counts, target_rank(raw_counts))
                 raw_high_byte, kth_in_bin = selected
                 raw_low_counts, _ = all_reduce_counts(
-                    qc_kernels.bf16_byte_counts(values, raw_high_byte, dtype=torch.int32)
+                    qc_kernels.bf16_byte_counts(
+                        values, raw_high_byte, dtype=torch.int32, row_offset=row_offset
+                    )
                 )
                 result = qc_kernels.select_low_value(raw_low_counts, raw_high_byte, kth_in_bin)
             else:
@@ -3212,11 +3232,14 @@ def qb_global_beta(
     estimator: str,
     num_bins: int = 1000,
     value_range: Optional[tuple] = None,
+    row_offset: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Quantile-balancing bias from margins pooled over `group` (see `qb_dual_update`).
 
     Each expert gets the (q+1)-th largest margin of the global batch, q = N * k / num_experts,
-    the same target the per-rank update uses on its local batch.
+    the same target the per-rank update uses on its local batch. With `row_offset` ([tokens]),
+    the margins are margins[t, e] - row_offset[t]: pass the scores and alpha to take the
+    quantile of scores - alpha without materializing it.
     """
     return _global_expert_kth_smallest(
         margins,
@@ -3226,7 +3249,91 @@ def qb_global_beta(
         estimator,
         num_bins=num_bins,
         value_range=value_range,
+        row_offset=row_offset,
     )
+
+
+# Rows per chunk of the PyTorch fallback of `qb_dual_step_alpha` ([rows, experts] float32
+# temporaries of ~0.5 GB at 2048 experts).
+_QB_ALPHA_CHUNK_ROWS = 1 << 16
+
+
+def qb_dual_step_alpha(
+    scores: torch.Tensor, beta: torch.Tensor, k: int, with_indices: bool = False
+) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+    """Each row's (k+1)-th largest biased score alpha = (scores - beta).topk(k + 1).values[:, -1]
+    ([rows] float32) and, with `with_indices`, its top-k under the bias ([rows, k] int64): the
+    selection of `qb_dual_update`, up to the order of exactly equal values. One read of `scores`
+    with the CUDA kernel; otherwise torch in row chunks."""
+    result = qc_kernels.qb_alpha(scores, beta, k + 1, with_indices)
+    if result is not None:
+        return result
+    alphas, indices = [], []
+    for chunk in scores.split(_QB_ALPHA_CHUNK_ROWS):
+        top = (chunk - beta).topk(k + 1, dim=1)
+        alphas.append(top.values[:, -1])
+        if with_indices:
+            indices.append(top.indices[:, :-1])
+        del top
+    return torch.cat(alphas), (torch.cat(indices) if with_indices else None)
+
+
+def qb_refit_bias(
+    scores: torch.Tensor,
+    beta0: torch.Tensor,
+    k: int,
+    group: Optional[torch.distributed.ProcessGroup],
+    estimator: str,
+    iterations: int,
+    ema: float = 0.0,
+    num_bins: int = 1000,
+    value_range_fn=None,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Quantile balancing's per-step bias update on pooled scores, as `_update_router_qb_beta`
+    (finalize_model_grads) does it on a step's scores with `moe_quantile_bias_iterations`.
+
+    `scores` are this rank's rows ([tokens, experts] float32); every quantile pools the rows of
+    all ranks of `group`. `iterations` dual steps from `beta0`: each takes the margins
+    scores - alpha under the bias so far (alpha: each token's (k+1)-th largest biased score) and
+    sets the bias to every expert's global (q+1)-th largest margin (`qb_global_beta`). Then the
+    EMA with `beta0` and centering. With the CUDA kernels the margins are never materialized: the
+    dual steps cost three reads of `scores` each and no [tokens, experts] temporaries.
+    `value_range_fn(beta)` gives the "histogram" estimator's range (`qb_histogram_value_range`).
+
+    Returns (new bias [experts] float32, this rank's selections per expert under `beta0`
+    [experts] int64, the RMS change of the bias in each dual step with the common shift removed
+    [iterations] float32).
+    """
+    num_experts = scores.size(1)
+    beta = beta0
+    start_counts = None
+    rms = []
+    for step in range(iterations):
+        alpha, top = qb_dual_step_alpha(scores, beta, k, with_indices=step == 0)
+        if top is not None:
+            start_counts = torch.bincount(top.reshape(-1), minlength=num_experts)
+            del top
+        new = qb_global_beta(
+            scores,
+            k,
+            num_experts,
+            group,
+            estimator,
+            num_bins=num_bins,
+            value_range=(
+                value_range_fn(beta)
+                if estimator == "histogram" and value_range_fn is not None
+                else None
+            ),
+            row_offset=alpha,
+        )
+        del alpha
+        delta = new - beta
+        rms.append((delta - delta.mean()).pow(2).mean().sqrt())
+        beta = new
+    new_beta = ema * beta0 + (1.0 - ema) * beta
+    new_beta = new_beta - new_beta.mean()
+    return new_beta, start_counts, torch.stack(rms)
 
 
 class _QBSelectionLMSTE(torch.autograd.Function):

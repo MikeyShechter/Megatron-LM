@@ -83,6 +83,12 @@ def _build_and_load():
         ctypes.c_void_p,
         ctypes.c_void_p,
     ]
+    library.qc_bf16_byte_counts_offset.restype = ctypes.c_int
+    library.qc_bf16_byte_counts_offset.argtypes = [
+        void_p, int64, int64, void_p, void_p, void_p, void_p
+    ]
+    library.qc_qb_alpha.restype = ctypes.c_int
+    library.qc_qb_alpha.argtypes = [void_p, int64, int64, void_p, ctypes.c_int, void_p, void_p, void_p]
     library.qc_window_grad.restype = ctypes.c_int
     library.qc_window_grad.argtypes = [
         ctypes.c_void_p,
@@ -121,15 +127,22 @@ def bf16_byte_counts(
     values: torch.Tensor,
     raw_high_byte: Optional[torch.Tensor] = None,
     dtype: torch.dtype = torch.int64,
+    row_offset: Optional[torch.Tensor] = None,
 ) -> Optional[torch.Tensor]:
     """Per-column counts of one byte of the bfloat16 bit pattern of [rows, cols] float32 values.
 
     Without `raw_high_byte`: the high byte of every value. With it ([cols], 0..255): the low byte
     of the values whose high byte equals their column's `raw_high_byte`. Bytes are those of the
-    raw bit pattern (not of the order key). Returns [cols, 256] counts of `dtype` (int64, or int32
-    as the kernel writes them), or None if the kernels are unavailable for this tensor.
+    raw bit pattern (not of the order key). With `row_offset` ([rows] float32) the values counted
+    are values[row, col] - row_offset[row], the float32 differences torch computes, without
+    materializing them. Returns [cols, 256] counts of `dtype` (int64, or int32 as the kernel
+    writes them), or None if the kernels are unavailable for this tensor.
     """
     if not values.is_cuda or values.dtype != torch.float32 or values.dim() != 2:
+        return None
+    if row_offset is not None and (
+        not row_offset.is_cuda or row_offset.dtype != torch.float32 or row_offset.numel() != values.size(0)
+    ):
         return None
     library = _load()
     if library is None:
@@ -141,14 +154,26 @@ def bf16_byte_counts(
     if raw_high_byte is not None:
         wanted = raw_high_byte.to(device=values.device, dtype=torch.uint8).contiguous()
     with torch.cuda.device(values.device):
-        error = library.qc_bf16_byte_counts(
-            values.data_ptr(),
-            rows,
-            cols,
-            None if wanted is None else wanted.data_ptr(),
-            counts.data_ptr(),
-            torch.cuda.current_stream(values.device).cuda_stream,
-        )
+        if row_offset is None:
+            error = library.qc_bf16_byte_counts(
+                values.data_ptr(),
+                rows,
+                cols,
+                None if wanted is None else wanted.data_ptr(),
+                counts.data_ptr(),
+                torch.cuda.current_stream(values.device).cuda_stream,
+            )
+        else:
+            offset = row_offset.reshape(-1).contiguous()
+            error = library.qc_bf16_byte_counts_offset(
+                values.data_ptr(),
+                rows,
+                cols,
+                offset.data_ptr(),
+                None if wanted is None else wanted.data_ptr(),
+                counts.data_ptr(),
+                _stream(values.device),
+            )
     if error != 0:
         raise RuntimeError(f"qc_bf16_byte_counts failed with CUDA error {error}")
     return counts.view(cols, 256).to(dtype)
@@ -281,6 +306,53 @@ def topk_indices(values: torch.Tensor, k: int) -> Optional[torch.Tensor]:
     if error != 0:
         raise RuntimeError(f"qc_topk_indices failed with CUDA error {error}")
     return indices
+
+
+QB_ALPHA_KK_MAX = 9  # the largest k + 1 qc_qb_alpha is instantiated for
+
+
+def qb_alpha(
+    values: torch.Tensor, beta: torch.Tensor, kk: int, with_indices: bool = False
+) -> Optional[tuple[torch.Tensor, Optional[torch.Tensor]]]:
+    """Quantile balancing's dual step on [rows, cols] float32 scores and their [cols] bias: each
+    row's kk-th largest value of values - beta ([rows] float32, the value of
+    (values - beta).topk(kk).values[:, -1]) and, with `with_indices`, the columns of its kk - 1
+    largest ([rows, kk - 1] int64, largest first; among equal values the lower column first, where
+    torch.topk leaves the order unspecified). One read of `values`, no temporaries. None if the
+    kernels are unavailable for these tensors or kk."""
+    if (
+        not values.is_cuda
+        or values.dtype != torch.float32
+        or values.dim() != 2
+        or not 2 <= kk <= min(QB_ALPHA_KK_MAX, values.size(1))
+    ):
+        return None
+    library = _load()
+    if library is None:
+        return None
+    values = values.contiguous()
+    rows, cols = values.shape
+    bias = beta.to(device=values.device, dtype=torch.float32).reshape(-1).contiguous()
+    alpha = torch.empty(rows, dtype=torch.float32, device=values.device)
+    indices = (
+        torch.empty((rows, kk - 1), dtype=torch.int64, device=values.device)
+        if with_indices
+        else None
+    )
+    with torch.cuda.device(values.device):
+        error = library.qc_qb_alpha(
+            values.data_ptr(),
+            rows,
+            cols,
+            bias.data_ptr(),
+            kk,
+            alpha.data_ptr(),
+            None if indices is None else indices.data_ptr(),
+            _stream(values.device),
+        )
+    if error != 0:
+        raise RuntimeError(f"qc_qb_alpha failed with error {error}")
+    return alpha, indices
 
 
 def qc_window(

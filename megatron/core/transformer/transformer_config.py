@@ -909,6 +909,36 @@ class TransformerConfig(ModelParallelConfig):
     delta_b. The diagnostics that compare the shift to balance across methods (qb_shift) keep
     step 1. 1 keeps the single step."""
 
+    moe_qb_layerwise_refit: bool = False
+    """Quantile balancing: set the bias each step by a layer-by-layer refit instead of the update
+    on the forward's scores (megatron/training/qb_refit.py). Where that update runs (after the
+    backward pass, before the optimizer step: the weights the step's batch was routed with), a
+    forward pass without gradients over the step's batch, plus `moe_qb_refit_extra_batches`
+    extra batches, goes through the layers in order. Each QB router takes QB's update on the
+    pass's scores at its layer (the `moe_quantile_bias_iterations` dual steps from its current
+    bias, the EMA and the centering, quantiles pooled over the data-parallel group), sets the new
+    bias and routes the pass with it, so each layer's scores come from inputs routed with the
+    earlier layers' new biases, not with their old ones as in the update on the forward's
+    scores. The pass replays the step's dropout masks, stops after the last QB router, and
+    changes nothing else (data, RNG, logged router metrics). The new biases route the next step.
+    One model chunk (no virtual pipeline), every QB router on this rank."""
+
+    moe_qb_refit_extra_batches: int = 0
+    """With `moe_qb_layerwise_refit`: global batches added to each step's refit pass after the
+    step's own batch, so 1, 2, 3 refit on 2x, 3x, 4x the batch. They come from the train split
+    shuffled with `qb_force_data_seed`, a stream separate from the training data, read in order
+    from `qb_force_data_offset` (at step s from offset + (s - 1) * extra * global batch size, so a
+    resumed run reads the same batches) by `qb_force_num_workers` workers."""
+
+    moe_qb_stored_inputs: int = 0
+    """Quantile balancing: each QB router keeps its inputs from the last N training micro-batches
+    (N steps with one micro-batch per step), this step's included, and each step's bias update
+    (QB's `moe_quantile_bias_iterations` dual steps, EMA and centering) runs on all of them
+    pooled, scored with the current router weights, instead of on the step's own scores. Only the
+    router is recomputed: the kept inputs are what the earlier layers produced at their step. The
+    inputs take N * tokens * hidden_size bf16 per router; they are not checkpointed, so after a
+    resume the window fills again. 0 turns it off."""
+
     moe_qb_projection_temperature: float = 1.0
     """Temperature used only by the QB projection distillation probability transform."""
 

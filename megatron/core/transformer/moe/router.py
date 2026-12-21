@@ -36,8 +36,10 @@ from megatron.core.transformer.moe.moe_utils import (
     moe_router_weighting_eval_enabled,
     moe_weighter_routing_eval_enabled,
     moe_metagrad_enabled,
+    qb_dual_step_alpha,
     qb_dual_update,
     qb_projection_distillation_loss_func,
+    qb_refit_bias,
     qb_selection_lm_ste,
     qb_shift_batch_stats,
     normalized_scores_for_aux_loss,
@@ -59,6 +61,12 @@ from megatron.core.transformer.moe.moe_utils import (
 )
 from megatron.core.transformer.moe.router_replay import RouterReplay
 from megatron.core.transformer.transformer_config import TransformerConfig
+
+
+class QBRefitPassDone(Exception):
+    """Raised by the last quantile-balancing router of a layer-by-layer refit pass
+    (`moe_qb_layerwise_refit`, megatron/training/qb_refit.py) once its bias is set: the rest of
+    the forward pass is not needed."""
 
 
 class Router(ABC, MegatronModule):
@@ -477,6 +485,23 @@ class TopKRouter(Router):
         # IQB sweep: when a list, every quantile-balancing forward appends each token's score mass on
         # its selected experts over its top-k score mass (1 = the router's own top-k), batch-major.
         self.qb_mass_record = None
+        # Per-step refits of the QB bias (megatron/training/qb_refit.py). While qb_force_mode is
+        # "refit" (a layer-by-layer refit pass, `moe_qb_layerwise_refit`), `qb_refit_pass` holds
+        # the pass's settings: the data-parallel group the quantiles pool over, the sequences in
+        # the pass and how many of them (the first) are the step's own batch, and whether this
+        # router is the pass's last. `qb_refit_stats` keeps what the last refit measured.
+        self.qb_refit_pass = None
+        self.qb_refit_stats = None
+        # `moe_qb_stored_inputs`: the bias update scores the router inputs of the last N training
+        # micro-batches with the current weights. They are kept in a ring buffer [N, tokens,
+        # hidden], allocated at the first store; `qb_inputs_stored` counts the stores.
+        self.qb_stored_inputs = (
+            getattr(self.config, "moe_qb_stored_inputs", 0)
+            if self.routing_type == "quantile_balancing"
+            else 0
+        )
+        self.qb_input_store = None
+        self.qb_inputs_stored = 0
         self.qb_on_scores = (
             self.routing_type == "quantile_balancing"
             and self.config.moe_router_quantile_balancing_on_scores
@@ -716,7 +741,10 @@ class TopKRouter(Router):
         local_num_tokens = logits.shape[0]
         gather_group = self.tp_cp_group
         gather_size = gather_group.size() if gather_group is not None else 1
-        should_update_beta = self.training and torch.is_grad_enabled()
+        # With a per-step refit (qb_refit.py) the bias update does not use the forward's scores.
+        should_update_beta = (
+            self.training and torch.is_grad_enabled() and not self._qb_refits_bias()
+        )
 
         with torch.no_grad():
             logits_fp32 = logits.detach().to(dtype=torch.float32)
@@ -740,7 +768,10 @@ class TopKRouter(Router):
             )
             if self.init_selection_bias is not None and not self.qb_on_scores:
                 qb_scores = qb_scores + self.init_selection_bias
-            full_indices = self._qb_select_and_record(qb_scores, should_update_beta)
+            if self.qb_force_mode == "refit":
+                full_indices = self._qb_refit_and_select(qb_scores)
+            else:
+                full_indices = self._qb_select_and_record(qb_scores, should_update_beta)
             if self.qb_force_mode == "record":
                 self.qb_force_buffer.append(qb_scores.clone())
 
@@ -819,6 +850,119 @@ class TopKRouter(Router):
             else:
                 self.qb_margin_buffer.append(margins)
         return indices
+
+    def _qb_refits_bias(self) -> bool:
+        """Whether a per-step refit sets the QB bias instead of the update on the forward's scores
+        (`moe_qb_layerwise_refit` or `moe_qb_stored_inputs`, megatron/training/qb_refit.py)."""
+        return bool(getattr(self.config, "moe_qb_layerwise_refit", False)) or self.qb_stored_inputs > 0
+
+    def _qb_refit_and_select(self, scores: torch.Tensor) -> torch.Tensor:
+        """In a layer-by-layer refit pass (`moe_qb_layerwise_refit`): QB's per-step update on the
+        pass's scores at this layer (`qb_refit_bias`: `moe_quantile_bias_iterations` dual steps
+        from the current bias, quantiles pooled over the data-parallel group), set as the bias,
+        then the pass's top-k under the new bias (the same selection as `qb_dual_update`), which
+        the later layers' inputs follow. Records the selections per expert under the old and the
+        new bias, and under the new bias for the step's own batch alone (`qb_refit_stats`). The
+        pass's last router raises QBRefitPassDone after that."""
+        settings = self.qb_refit_pass
+        config = self.config
+        old = self.qb_beta.detach().clone()
+        new, start, rms = qb_refit_bias(
+            scores,
+            old,
+            self.topk,
+            settings["group"],
+            config.moe_quantile_estimator,
+            config.moe_quantile_bias_iterations,
+            ema=config.moe_router_quantile_balancing_ema,
+            num_bins=config.moe_quantile_histogram_bins,
+            value_range_fn=self.qb_histogram_value_range,
+        )
+        self.save_bias_update_metrics(old, new)
+        self.qb_beta.copy_(new)
+        indices, _ = qb_dual_update(scores, self.topk, self.qb_beta, update_beta=False)
+        num_experts = scores.size(1)
+        fit = torch.bincount(indices.reshape(-1), minlength=num_experts)
+        # Rows are [sequence position, sequence]: the step's own sequences are the first ones.
+        sequences, own = settings["sequences"], settings["own_sequences"]
+        if own < sequences and indices.size(0) % sequences == 0:
+            own_indices = indices.reshape(-1, sequences, self.topk)[:, :own]
+            fit_own = torch.bincount(own_indices.reshape(-1), minlength=num_experts)
+        else:
+            fit_own = fit
+        self.qb_refit_stats = {"counts": torch.stack([start, fit, fit_own]), "rms": rms}
+        if settings["last"]:
+            raise QBRefitPassDone()
+        return indices
+
+    def _qb_store_input(self, input: torch.Tensor) -> None:
+        """`moe_qb_stored_inputs`: keep this training micro-batch's router input (what `gating`
+        gets) in the ring buffer, over the oldest one."""
+        rows = input.detach().reshape(-1, input.size(-1))
+        if self.qb_input_store is None:
+            self.qb_input_store = torch.empty(
+                (self.qb_stored_inputs, rows.size(0), rows.size(1)),
+                dtype=rows.dtype,
+                device=rows.device,
+            )
+        self.qb_input_store[self.qb_inputs_stored % self.qb_stored_inputs].copy_(rows)
+        self.qb_inputs_stored += 1
+
+    def qb_refit_from_stored_inputs(self, group) -> None:
+        """`moe_qb_stored_inputs` (called by finalize_model_grads in place of QB's update on the
+        step's scores): score every kept router input (the last N training micro-batches, this
+        step's included) with the current router weights, as the forward does, and take QB's
+        per-step update on them pooled (`qb_refit_bias`). The inputs of earlier steps are stale:
+        they came from the earlier layers with their weights and biases at that step. Records
+        the selections per expert under the old and the new bias, and under the new bias for this
+        step's inputs and for the oldest kept ones (`qb_refit_stats`)."""
+        config = self.config
+        capacity = self.qb_input_store.size(0)
+        kept = min(self.qb_inputs_stored, capacity)
+        tokens = self.qb_input_store.size(1)
+        num_experts = config.num_moe_experts
+        newest = (self.qb_inputs_stored - 1) % capacity
+        oldest = (self.qb_inputs_stored - kept) % capacity
+        with torch.no_grad():
+            scores = torch.empty(
+                (kept * tokens, num_experts), dtype=torch.float32, device=self.qb_input_store.device
+            )
+            for slot in range(kept):
+                logits = self.gating(self.qb_input_store[slot])
+                rows = scores[slot * tokens : (slot + 1) * tokens]
+                if self.qb_on_scores:
+                    rows.copy_(self._compute_selection_scores(logits))
+                else:
+                    rows.copy_(logits)
+                    if self.init_selection_bias is not None:
+                        rows.add_(self.init_selection_bias)
+                del logits
+            old = self.qb_beta.detach().clone()
+            new, start, rms = qb_refit_bias(
+                scores,
+                old,
+                self.topk,
+                group,
+                config.moe_quantile_estimator,
+                config.moe_quantile_bias_iterations,
+                ema=config.moe_router_quantile_balancing_ema,
+                num_bins=config.moe_quantile_histogram_bins,
+                value_range_fn=self.qb_histogram_value_range,
+            )
+            _, top = qb_dual_step_alpha(scores, new, self.topk, with_indices=True)
+            slot_of_row = torch.arange(kept * tokens, device=top.device) // tokens
+            per_slot = torch.bincount(
+                (slot_of_row.unsqueeze(1) * num_experts + top).reshape(-1),
+                minlength=kept * num_experts,
+            ).view(kept, num_experts)
+            del scores, top, slot_of_row
+            self.save_bias_update_metrics(old, new)
+            self.qb_beta.copy_(new)
+            self.qb_refit_stats = {
+                "counts": torch.stack([start, per_slot.sum(dim=0), per_slot[newest], per_slot[oldest]]),
+                "rms": rms,
+                "batches": kept,
+            }
 
     def qb_histogram_value_range(self, beta: Optional[torch.Tensor] = None):
         """Kimi K3's histogram range for sigmoid scores, or None (use each expert's min/max).
@@ -3662,6 +3806,8 @@ class TopKRouter(Router):
         input = self.apply_input_jitter(input)
         if self.use_separate_weighter and not self.config.moe_router_pass_grad_to_input:
             input = input.detach()
+        if self.qb_stored_inputs > 0 and self.training and torch.is_grad_enabled():
+            self._qb_store_input(input)
         self._detached_input_logits_for_load_balance = None
         if (
             getattr(self.config, "moe_load_balance_detach_router_input", False)

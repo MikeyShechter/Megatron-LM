@@ -5,9 +5,11 @@
 // when the library is unavailable.
 //
 // - Per-expert byte histograms of bfloat16-rounded values: the two counting passes of the exact
-//   global quantile (EQB / quantile correction's delta_b), without temporaries.
+//   global quantile (EQB / quantile correction's delta_b), without temporaries; also of values
+//   minus a per-row offset (quantile balancing's margins scores - alpha, never materialized).
 // - The quantile's bin selection on those counts.
 // - Row-wise top-k indices for small k.
+// - Quantile balancing's dual step: each row's (k+1)-th largest of scores - bias, with the top-k.
 // - Quantile correction's STE window with its per-expert sizes, and the window STE's backward.
 // - Row sums of s * log(s + eps) and column sums of the normalized scores (router metrics).
 
@@ -59,6 +61,49 @@ __global__ void bf16_byte_counts_kernel(
         const uint32_t wanted = raw_high[col];
         for (int64_t row = row_begin; row < row_end; ++row, p += cols) {
             const uint32_t bits = bf16_bits(*p);
+            if ((bits >> 8) == wanted) {
+                mine[bits & 0xffu]++;
+            }
+        }
+    }
+    int32_t* out = counts + col * 256;
+    for (int b = 0; b < 256; ++b) {
+        if (mine[b] != 0) {
+            atomicAdd(out + b, (int32_t)mine[b]);
+        }
+    }
+}
+
+// The same counts for the values values[row, col] - row_offset[row] (float32 differences, as torch
+// computes values - row_offset[:, None]), without materializing them: quantile balancing's margins
+// scores - alpha.
+__global__ void bf16_byte_counts_offset_kernel(
+    const float* __restrict__ values,
+    const int64_t rows,
+    const int64_t cols,
+    const float* __restrict__ row_offset,
+    const uint8_t* __restrict__ raw_high,
+    int32_t* __restrict__ counts) {
+    __shared__ uint16_t histogram[kColsPerBlock * 256];
+    uint16_t* mine = histogram + threadIdx.x * 256;
+    for (int b = 0; b < 256; ++b) {
+        mine[b] = 0;
+    }
+    const int64_t col = (int64_t)blockIdx.x * kColsPerBlock + threadIdx.x;
+    if (col >= cols) {
+        return;
+    }
+    const int64_t row_begin = (int64_t)blockIdx.y * kRowsPerBlock;
+    const int64_t row_end = row_begin + kRowsPerBlock < rows ? row_begin + kRowsPerBlock : rows;
+    const float* p = values + row_begin * cols + col;
+    if (raw_high == nullptr) {
+        for (int64_t row = row_begin; row < row_end; ++row, p += cols) {
+            mine[bf16_bits(*p - row_offset[row]) >> 8]++;
+        }
+    } else {
+        const uint32_t wanted = raw_high[col];
+        for (int64_t row = row_begin; row < row_end; ++row, p += cols) {
+            const uint32_t bits = bf16_bits(*p - row_offset[row]);
             if ((bits >> 8) == wanted) {
                 mine[bits & 0xffu]++;
             }
@@ -127,6 +172,89 @@ __global__ void topk_indices_kernel(
         }
         if (rank < k) {
             out[rank] = index;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Quantile balancing's dual step: for each row, the KK largest values of values[row, :] - beta
+// (float32 differences, as torch computes values - beta). alpha[row] is the KK-th largest, and, if
+// `indices` is given, indices[row * (KK - 1) + i] is the column of the i-th largest, i < KK - 1
+// (among equal values the lower column first). alpha is the value of
+// (values - beta).topk(KK).values[:, -1]; only the order of equal values can differ from torch.topk.
+// One warp per row: every thread keeps the KK best of its columns (col = lane, lane + 32, ...) in
+// registers, then each of the 32 * KK candidates takes as its rank the number of candidates that
+// beat it.
+const int kAlphaRowsPerBlock = 4;
+
+template <int KK>
+__global__ void qb_alpha_kernel(
+    const float* __restrict__ values,
+    const int64_t rows,
+    const int64_t cols,
+    const float* __restrict__ beta,
+    float* __restrict__ alpha,
+    int64_t* __restrict__ indices) {
+    __shared__ float candidate_value[kAlphaRowsPerBlock * 32 * KK];
+    __shared__ int32_t candidate_index[kAlphaRowsPerBlock * 32 * KK];
+    const int warp = threadIdx.x / 32;
+    const int lane = threadIdx.x % 32;
+    const int64_t row = (int64_t)blockIdx.x * kAlphaRowsPerBlock + warp;
+    if (row >= rows) {
+        return;
+    }
+    const float* p = values + row * cols;
+    float best_value[KK];
+    int32_t best_index[KK];
+#pragma unroll
+    for (int i = 0; i < KK; ++i) {
+        best_value[i] = -__int_as_float(0x7f800000);
+        best_index[i] = 0x7fffffff;
+    }
+    for (int64_t col = lane; col < cols; col += 32) {
+        const float value = p[col] - beta[col];
+        if (value > best_value[KK - 1]) {
+            // Sorted insert; columns grow within a thread, so an equal value stays behind.
+            const int32_t index = (int32_t)col;
+#pragma unroll
+            for (int i = KK - 1; i > 0; --i) {
+                if (value > best_value[i - 1]) {
+                    best_value[i] = best_value[i - 1];
+                    best_index[i] = best_index[i - 1];
+                } else if (value > best_value[i]) {
+                    best_value[i] = value;
+                    best_index[i] = index;
+                }
+            }
+            if (value > best_value[0]) {
+                best_value[0] = value;
+                best_index[0] = index;
+            }
+        }
+    }
+    float* my_value = candidate_value + warp * 32 * KK;
+    int32_t* my_index = candidate_index + warp * 32 * KK;
+#pragma unroll
+    for (int i = 0; i < KK; ++i) {
+        my_value[lane * KK + i] = best_value[i];
+        my_index[lane * KK + i] = best_index[i];
+    }
+    __syncwarp();
+#pragma unroll
+    for (int i = 0; i < KK; ++i) {
+        if (best_index[i] == 0x7fffffff) {
+            break;
+        }
+        const float value = best_value[i];
+        const int32_t index = best_index[i];
+        int rank = 0;
+        for (int j = 0; j < 32 * KK; ++j) {
+            rank += beats(my_value[j], my_index[j], value, index) ? 1 : 0;
+        }
+        if (rank == KK - 1) {
+            alpha[row] = value;
+        } else if (indices != nullptr && rank < KK - 1) {
+            indices[row * (KK - 1) + rank] = index;
         }
     }
 }
@@ -433,6 +561,59 @@ int qc_bf16_byte_counts(
         (unsigned)((rows + kRowsPerBlock - 1) / kRowsPerBlock));
     bf16_byte_counts_kernel<<<grid, kColsPerBlock, 0, (cudaStream_t)stream>>>(
         values, rows, cols, raw_high, counts);
+    return (int)cudaGetLastError();
+}
+
+
+// values: [rows, cols] float32, contiguous; row_offset: [rows] float32. The counts of
+// qc_bf16_byte_counts for the values values[row, col] - row_offset[row].
+int qc_bf16_byte_counts_offset(
+    const float* values,
+    int64_t rows,
+    int64_t cols,
+    const float* row_offset,
+    const uint8_t* raw_high,
+    int32_t* counts,
+    void* stream) {
+    if (rows <= 0 || cols <= 0) {
+        return 0;
+    }
+    const dim3 grid(
+        (unsigned)((cols + kColsPerBlock - 1) / kColsPerBlock),
+        (unsigned)((rows + kRowsPerBlock - 1) / kRowsPerBlock));
+    bf16_byte_counts_offset_kernel<<<grid, kColsPerBlock, 0, (cudaStream_t)stream>>>(
+        values, rows, cols, row_offset, raw_high, counts);
+    return (int)cudaGetLastError();
+}
+
+// values: [rows, cols] float32, contiguous; beta: [cols] float32; 2 <= kk <= 9, kk <= cols.
+// alpha: [rows] float32; indices: [rows * (kk - 1)] int64 or null. Returns -1 for an unsupported kk.
+int qc_qb_alpha(
+    const float* values,
+    int64_t rows,
+    int64_t cols,
+    const float* beta,
+    int kk,
+    float* alpha,
+    int64_t* indices,
+    void* stream) {
+    if (rows <= 0) {
+        return 0;
+    }
+    const unsigned blocks = (unsigned)((rows + kAlphaRowsPerBlock - 1) / kAlphaRowsPerBlock);
+    const unsigned threads = 32 * kAlphaRowsPerBlock;
+    const cudaStream_t s = (cudaStream_t)stream;
+    switch (kk) {
+        case 2: qb_alpha_kernel<2><<<blocks, threads, 0, s>>>(values, rows, cols, beta, alpha, indices); break;
+        case 3: qb_alpha_kernel<3><<<blocks, threads, 0, s>>>(values, rows, cols, beta, alpha, indices); break;
+        case 4: qb_alpha_kernel<4><<<blocks, threads, 0, s>>>(values, rows, cols, beta, alpha, indices); break;
+        case 5: qb_alpha_kernel<5><<<blocks, threads, 0, s>>>(values, rows, cols, beta, alpha, indices); break;
+        case 6: qb_alpha_kernel<6><<<blocks, threads, 0, s>>>(values, rows, cols, beta, alpha, indices); break;
+        case 7: qb_alpha_kernel<7><<<blocks, threads, 0, s>>>(values, rows, cols, beta, alpha, indices); break;
+        case 8: qb_alpha_kernel<8><<<blocks, threads, 0, s>>>(values, rows, cols, beta, alpha, indices); break;
+        case 9: qb_alpha_kernel<9><<<blocks, threads, 0, s>>>(values, rows, cols, beta, alpha, indices); break;
+        default: return -1;
+    }
     return (int)cudaGetLastError();
 }
 

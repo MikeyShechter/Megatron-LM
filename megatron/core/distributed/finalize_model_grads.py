@@ -1,5 +1,6 @@
 # Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
+import time
 from functools import partial
 from typing import Callable, Dict, List, Optional, Union
 
@@ -437,6 +438,21 @@ def _update_router_qb_beta(
                 router_list.append(module)
 
     if len(qb_beta_list) == 0:
+        return
+
+    if getattr(config, "moe_qb_layerwise_refit", False):
+        # The layer-by-layer refit pass after the backward sets the bias
+        # (megatron/training/qb_refit.py).
+        return
+    if getattr(config, "moe_qb_stored_inputs", 0) > 0:
+        # The update on the kept router inputs of the last micro-batches, scored with the current
+        # router weights. Timed for qb_refit.py's log (two synchronizations per step).
+        torch.cuda.synchronize()
+        start_time = time.time()
+        for router in router_list:
+            router.qb_refit_from_stored_inputs(dp_cp_group)
+        torch.cuda.synchronize()
+        router_list[0].qb_refit_stats["seconds"] = time.time() - start_time
         return
 
     stacked_beta = torch.stack(qb_beta_list, dim=0)

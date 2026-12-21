@@ -260,7 +260,7 @@ from megatron.core.num_microbatches_calculator import (
 )
 from megatron.core.pipeline_parallel import get_forward_backward_func
 
-from . import ft_integration, one_logger_utils, qb_force
+from . import ft_integration, one_logger_utils, qb_force, qb_refit
 from .activation_logging import (
     disable_activation_logging,
     disable_tokens_per_expert_logging,
@@ -2016,7 +2016,8 @@ def train_step(forward_step_func, data_iterator, model, optimizer, opt_param_sch
         if save_dgrads_in_this_iteration:
             enable_dgrad_logging(model, args.save)
         losses_reduced = forward_backward_func(
-            forward_step_func=forward_step_func,
+            # With moe_qb_layerwise_refit it also keeps the step's micro-batches (qb_refit.py).
+            forward_step_func=qb_refit.wrap_forward_step(forward_step_func, config),
             data_iterator=data_iterator,
             model=model,
             num_microbatches=get_num_microbatches(),
@@ -2062,6 +2063,9 @@ def train_step(forward_step_func, data_iterator, model, optimizer, opt_param_sch
     should_checkpoint, should_exit, exit_code = rerun_state_machine.should_checkpoint_and_exit()
     if should_exit:
         return {}, True, should_checkpoint, should_exit, exit_code, None, None, 0
+
+    # Per-step refits of the quantile-balancing bias, before the optimizer step (qb_refit.py).
+    qb_refit.after_forward_backward(model, config, iteration + 1)
 
     # Empty unused memory.
     if args.empty_unused_memory_level >= 1:
