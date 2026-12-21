@@ -1,8 +1,9 @@
 #!/bin/bash
 # Megatron training on ClusterBot: DCLM data from HF, checkpoint continuation, final weights export.
 #   bash clusterbot/train.sh <config.yaml> [Megatron args that override the config]
-# Slack (16 B200 as 2 x 8; with "checkpoint" ClusterBot continues the run in a new allocation after exit 75):
-#   run https://github.com/MikeyShechter/Megatron-LM.git main 16g 8h distributed checkpoint gpu-model B200 cpus 32 mem 256G -- bash clusterbot/train.sh clusterbot/configs/2048_experts_every2.yaml
+# Slack (one node of 8 B200; with "checkpoint" ClusterBot continues the run in a new allocation after exit 75;
+# multi-node also works, with "distributed" and a matching EP and micro-batch):
+#   run https://github.com/MikeyShechter/Megatron-LM.git main 8g 8h checkpoint gpu-model B200 cpus 32 mem 256G -- bash clusterbot/train.sh clusterbot/configs/2048_experts_every2.yaml
 #
 # Every attempt (the first and each continuation) runs this same command on every node:
 # 1. Node 0 downloads the data once per request (clusterbot/prepare_dclm.py); the other nodes wait for it.

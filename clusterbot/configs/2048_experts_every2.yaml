@@ -1,6 +1,6 @@
 # Base config for ClusterBot runs: the JSC base configs/2048_experts_fd_base.yaml (E=2048, k=2, MoE every 2nd
 # layer, Muon, 6000 iterations, WSD) as flat keys for pretrain_gpt.py --config, run by clusterbot/train.sh.
-# Differences from JSC: data (DCLM stream from HF, added by train.sh), EP over 16 GPUs as 2 x 8 B200, pre-decay
+# Differences from JSC: data (DCLM stream from HF, added by train.sh), one node of 8 B200 (EP 8), pre-decay
 # checkpoint not uploaded, own wandb project, the large-scale plan's run-time settings (below). ClusterBot runs are
 # compared only with each other.
 # For an experiment, copy this file and change only the experiment's keys (run-experiments skill).
@@ -53,7 +53,7 @@ lr_decay_style: WSD
 lr_warmup_iters: 0
 lr_wsd_decay_iters: 1714      # decay starts at iteration 4286
 lr_wsd_decay_style: linear
-micro_batch_size: 32          # 32 sequences/GPU; one microbatch per optimizer step on 16 GPUs.
+micro_batch_size: 64          # 64 sequences/GPU; one microbatch per optimizer step on 8 GPUs.
 global_batch_size: 512
 train_iters: 6000
 bf16: true
@@ -71,7 +71,7 @@ use_persistent_ckpt_worker: true
 async_strategy: mcore
 tensor_model_parallel_size: 1
 pipeline_model_parallel_size: 1
-expert_model_parallel_size: 16 # One EP group across all 16 GPUs; 128 local experts/GPU.
+expert_model_parallel_size: 8 # One EP group across the node's 8 GPUs; 256 local experts/GPU.
 eval_interval: 150
 eval_iters: 20
 save_interval: 150

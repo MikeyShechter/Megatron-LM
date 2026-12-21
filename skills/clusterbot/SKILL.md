@@ -87,15 +87,17 @@ time limit. Design
   than at the attempt's start -> 75; else 1. Untested: whether Slurm's SIGUSR1 reaches the job (the first test
   forces the continuation with `--exit-interval` instead).
 - Base config: `clusterbot/configs/2048_experts_every2.yaml` = JSC's `configs/2048_experts_fd_base.yaml` as flat keys
-  minus data paths, split and save_pre_decay (which stays on: its default), EP 16 for 2 x 8 B200, plus the
+  minus data paths, split and save_pre_decay (which stays on: its default), on one node of 8 B200 (user,
+  2026-12-21: micro-batch 64, EP 8, no gradient accumulation; peaks on GH200 suggest ~95 GiB per GPU), plus the
   large-scale plan's run-time settings (user, 2026-12-21: same algorithm, may differ numerically): batched Muon
   (`muon_ns_batch_size: 1024`), `moe_stacked_experts`, `moe_fused_sort_chunks`, `overlap_grad_reduce` and async saves
   (`async_save`, `use_persistent_ckpt_worker`, `async_strategy: mcore`). Deterministic mode stays on for now (user),
   so no fused attention or fused cross-entropy. The 600-iteration test ran without these (per-expert Muon loop):
   ~1.07 s/it vs 0.75-0.86 s/it for Jupiter's recent runs of this setup with batched Muon. Async saves finish before
   Megatron exits on every path and before it writes `done`, so train.sh's manifest and export see only complete
-  checkpoints. Not yet run on B200: `torch._grouped_mm` (stacked experts), validated on GH200 only. Experiments copy
-  it and change only their keys.
+  checkpoints. Not yet run on B200: `torch._grouped_mm` (stacked experts), validated on GH200 only; `env_check.sh
+  base` tests the config's run-time settings on mock data. The 600-iteration test ran the old 2 x 8 setup (EP 16,
+  micro-batch 32). Experiments copy it and change only their keys.
 
 ## What we know about ClusterBot's clusters
 
@@ -252,12 +254,15 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
     `run https://github.com/MikeyShechter/Megatron-LM.git main 16g 1h distributed gpu-model B200 cpus 32 mem 256G -- bash clusterbot/env_check.sh`
     `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h checkpoint gpu-model B200 -- bash clusterbot/env_check.sh continuation`
     `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh upload`
+    The base config's run-time settings (stacked experts, fused chunk sort, batched Muon, async saves) on mock data,
+    at its micro-batch per GPU with EP = GPUs (8g gives the real setup): 30 iterations straight vs 20 + resume to 30:
+    `run https://github.com/MikeyShechter/Megatron-LM.git main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh base`
     Continuation verified 2026-12-18 (request d99f6fbe6001): attempt 2 started ~1.5 min after attempt 1 exited 75,
     on the same node, with `CLUSTERBOT_ATTEMPT=2`, `CLUSTERBOT_RESUME=1`, and `/work` and `/checkpoint` intact.
   - Megatron training (needs the user's yes on the exact command). Full run of the base config:
-    `run https://github.com/MikeyShechter/Megatron-LM.git main 16g 8h distributed checkpoint gpu-model B200 cpus 32 mem 256G -- bash clusterbot/train.sh clusterbot/configs/2048_experts_every2.yaml`
+    `run https://github.com/MikeyShechter/Megatron-LM.git main 8g 8h checkpoint gpu-model B200 cpus 32 mem 256G -- bash clusterbot/train.sh clusterbot/configs/2048_experts_every2.yaml`
     First test, 600 iterations with one forced continuation (exit at 400, resume, finish, export); passed
-    2026-12-20 as 184fefa19266, without the upload (older commit):
+    2026-12-20 as 184fefa19266, without the upload (older commit, when the base config was 2 x 8 GPUs):
     `run https://github.com/MikeyShechter/Megatron-LM.git main 16g 2h distributed checkpoint gpu-model B200 cpus 32 mem 256G -- bash clusterbot/train.sh clusterbot/configs/2048_experts_every2.yaml --train-iters 600 --lr-wsd-decay-iters 171 --exit-interval 400`
     `--exit-interval` must not divide `--train-iters`: Megatron's exit at the last iteration skips the `done` marker.
 

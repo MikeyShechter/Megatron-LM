@@ -13,6 +13,9 @@
 # To test only the upload to the HF bucket (a dummy run of 256 MiB, through clusterbot/upload.sh as train.sh does):
 #   run ... main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh upload
 # Its folder in the bucket is <date>-upload_check-<Slurm job>; download and delete it with clusterbot/hf_runs.py.
+# To test the training base config's run-time settings (stacked experts, fused chunk sort, batched Muon, async saves)
+# on mock data, at the config's micro-batch per GPU, EP = number of GPUs (at most 8), straight vs 20 + resume to 30:
+#   run ... main 1g 1h gpu-model B200 -- bash clusterbot/env_check.sh base
 # Logs of the Megatron runs: outputs/env_check/ (ClusterBot can send them; it refuses files under .cb/).
 #
 # Node 0 prints the full report; the other nodes join the setup, NCCL and Megatron steps.
@@ -21,6 +24,34 @@
 NODE=${SLURM_NODEID:-0}
 sec() { echo; echo "===== $* ====="; }
 t_start=$(date +%s)
+
+# Megatron smoke runs (need clusterbot/env.sh sourced and EP, SMOKE, LOGS set).
+SMOKE_CONFIG=clusterbot/configs/smoke_moe.yaml
+smoke() {  # $1 = run name, $2 = port offset, then extra Megatron args; every node writes its own log
+  local name=$1 off=$2 rc t0=$(date +%s); shift 2
+  MASTER_PORT=$((MASTER_PORT + off)) bash clusterbot/launch.sh pretrain_gpt.py --config "$SMOKE_CONFIG" \
+    --expert-model-parallel-size "$EP" --train-iters 30 --wandb-save-dir "$SMOKE/wandb" --distributed-timeout-minutes 4 "$@" \
+    > "$LOGS/smoke_${name}_node$NODE.log" 2>&1
+  rc=$?
+  echo $rc > "$LOGS/smoke_${name}_node$NODE.rc"
+  echo "[node $NODE] smoke $name: exit $rc after $(( $(date +%s) - t0 )) s"
+  # Every node shows its own errors right away, so a failure on any node is visible in the job's stdout.
+  [[ $rc != 0 ]] && grep -E 'Error|error|Traceback' "$LOGS/smoke_${name}_node$NODE.log" | grep -v Warning \
+    | awk '!seen[$0]++' | tail -15 | sed "s/^/[node $NODE]   /"
+}
+smoke_all() {  # 30 iterations straight vs 20 + resume to 30, then node 0 reports; args go to all three runs
+  local t0=$(date +%s)
+  smoke straight 2 "$@"
+  smoke first20 3 --save "$SMOKE/ckpt" --load "$SMOKE/ckpt" --exit-interval 20 "$@"
+  smoke resumed 4 --save "$SMOKE/ckpt" --load "$SMOKE/ckpt" "$@"
+  if [[ $NODE == 0 ]]; then
+    # Megatron logs iterations on the last rank, which is on the last node: wait for every node's logs.
+    for i in $(seq 60); do (( $(ls "$LOGS"/smoke_resumed_node*.rc 2>/dev/null | wc -l) >= CB_NNODES )) && break; sleep 2; done
+    echo "EP=$EP, world $CB_WORLD_SIZE, 3 runs in $(( $(date +%s) - t0 )) s"
+    python clusterbot/smoke_report.py straight first20 resumed
+    find "$SMOKE/wandb" -maxdepth 3 -name 'offline-run-*' 2>/dev/null | head -1 | sed 's/^/offline wandb run, e.g.: /'
+  fi
+}
 
 if [[ ${CLUSTERBOT_RESUME:-} == 1 ]]; then
   if [[ $NODE == 0 ]]; then
@@ -49,6 +80,28 @@ if [[ ${1:-} == upload ]]; then
   rc=$?
   echo "upload exit $rc, $(( $(date +%s) - t_start )) s in all"
   exit $rc
+fi
+
+if [[ ${1:-} == base ]]; then
+  source clusterbot/env.sh
+  SMOKE_CONFIG=clusterbot/configs/2048_experts_every2.yaml
+  EP=$(( CB_WORLD_SIZE < 8 ? CB_WORLD_SIZE : 8 ))
+  MB=$(awk '/^micro_batch_size:/ {print $2}' "$SMOKE_CONFIG")
+  SMOKE=$CB_DIR/smoke
+  LOGS=$CB_OUT/env_check
+  mkdir -p "$LOGS"
+  [[ $NODE == 0 ]] && sec "base config on mock data: micro-batch $MB, global $(( MB * CB_WORLD_SIZE )), EP $EP; 30 iters straight vs 20 + resume to 30"
+  # WSD decay over the last 5 iterations: the pre-decay checkpoint (iteration 25) is saved as in a real run.
+  smoke_all --mock-data --split 98,1,1 --global-batch-size $(( MB * CB_WORLD_SIZE )) --lr-wsd-decay-iters 5 \
+    --eval-interval 10 --eval-iters 2 --log-interval 1 --wandb-project clusterbot-smoke --wandb-exp-name base \
+    --distributed-timeout-minutes 10
+  if [[ $NODE == 0 ]]; then
+    grep -h -m1 "max allocated" "$LOGS"/smoke_straight_node*.log
+    nvidia-smi --query-gpu=name,memory.total --format=csv,noheader | head -1
+    ls "$SMOKE/ckpt"
+    echo "===== done in $(( $(date +%s) - t_start )) s ====="
+  fi
+  exit 0
 fi
 
 if [[ $NODE == 0 ]]; then
@@ -131,29 +184,7 @@ EP=$(( CB_WORLD_SIZE < 8 ? CB_WORLD_SIZE : 8 ))
 SMOKE=$CB_DIR/smoke
 LOGS=$CB_OUT/env_check
 mkdir -p "$LOGS"
-smoke() {  # $1 = run name, $2 = port offset, then extra Megatron args; every node writes its own log
-  local name=$1 off=$2 rc t0=$(date +%s); shift 2
-  MASTER_PORT=$((MASTER_PORT + off)) bash clusterbot/launch.sh pretrain_gpt.py --config clusterbot/configs/smoke_moe.yaml \
-    --expert-model-parallel-size "$EP" --train-iters 30 --wandb-save-dir "$SMOKE/wandb" --distributed-timeout-minutes 4 "$@" \
-    > "$LOGS/smoke_${name}_node$NODE.log" 2>&1
-  rc=$?
-  echo $rc > "$LOGS/smoke_${name}_node$NODE.rc"
-  echo "[node $NODE] smoke $name: exit $rc after $(( $(date +%s) - t0 )) s"
-  # Every node shows its own errors right away, so a failure on any node is visible in the job's stdout.
-  [[ $rc != 0 ]] && grep -E 'Error|error|Traceback' "$LOGS/smoke_${name}_node$NODE.log" | grep -v Warning \
-    | awk '!seen[$0]++' | tail -15 | sed "s/^/[node $NODE]   /"
-}
-t0=$(date +%s)
-smoke straight 2
-smoke first20 3 --save "$SMOKE/ckpt" --load "$SMOKE/ckpt" --exit-interval 20
-smoke resumed 4 --save "$SMOKE/ckpt" --load "$SMOKE/ckpt"
-if [[ $NODE == 0 ]]; then
-  # Megatron logs iterations on the last rank, which is on the last node: wait for every node's logs.
-  for i in $(seq 60); do (( $(ls "$LOGS"/smoke_resumed_node*.rc 2>/dev/null | wc -l) >= CB_NNODES )) && break; sleep 2; done
-  echo "EP=$EP, world $CB_WORLD_SIZE, 3 runs in $(( $(date +%s) - t0 )) s"
-  python clusterbot/smoke_report.py straight first20 resumed
-  find "$SMOKE/wandb" -maxdepth 3 -name 'offline-run-*' 2>/dev/null | head -1 | sed 's/^/offline wandb run, e.g.: /'
-fi
+smoke_all
 
 if [[ $NODE == 0 ]]; then
   sec "10. Hugging Face: token account, anonymous download speed (one 1 GiB DCLM shard)"
