@@ -74,6 +74,15 @@ svg-1; emerging-optimizers installed in 13 s. NCCL across the 2 nodes (NVLink in
 the logged loss of iteration 22, as on B200; ~49 ms/it. HF: account MikeyShechter; anonymous 1 GiB shard 139 MiB/s,
 with HF's warning that this IP's anonymous downloads near their 30-day quota (prepare_dclm.py downloads
 anonymously). GB200 takes whole 4-GPU nodes only ("minimum 4 per node"), so 8 GPUs = `8g ... distributed`.
+Base check 684ca9644099 (`env_check.sh base`, 2 x 4 GB200, commit 04a8d4e28) passed in 238 s: 331 ms/it median at
+global batch 512 (B200: 341), peak 75.7 GB allocated after iteration 1 (B200: 75.6), async saves at 20, 25, 30,
+`done` written, resume identical except the logged loss of iteration 22.
+The every1 set moved to GB200 (user, 2026-12-21: GB200 is the machine for these runs from now on; compare results
+only within one machine, runsdb column `machine`). Posted 2026-12-21 17:48-18:34 Israel time, commit bb45a7f1f,
+`8g 3h distributed checkpoint gpu-model GB200 cpus 32 mem 256G`: QB EQB 62d2f92a5f7b (running ~2 min after
+posting), aux 270928f446fd (same), DeepSeek a73d93b51128 (pending), ID 27b83b10f7dc, QC detach 39b78467a741, QC
+attached aa75625907cf. The queued B200 QC runs (bead5609bebc, 2e42b751caff) were cancelled; B200 ID 995c207af8ac
+was let finish (~10 min left): QB, aux and ID on B200 stay as a B200 set.
 
 HF token: jobs before 2026-12-19 got `idob8`'s token, not ours (see Secrets). Fixed by the advisor on 2026-12-19;
 verified end to end: env check 8a3b3a6df4be (through our Slack app, svg-1) printed `HF account: MikeyShechter`.
