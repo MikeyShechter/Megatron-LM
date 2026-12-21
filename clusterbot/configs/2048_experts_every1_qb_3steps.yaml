@@ -1,5 +1,6 @@
-# Seed 1002 of clusterbot/configs/2048_experts_every1_qc_attached.yaml (user, 2026-12-21: 3 seeds of the every1 baselines).
-# Copy of it; changed: seed 1000 -> 1002 (initialization and data order).
+# QB with 3 dual steps per update and no refit at E=2048/K=2, MoE in every layer, seed 1000: the reference of the QB
+# refit runs (user, 2026-12-21). Copy of clusterbot/configs/2048_experts_every1_qb_eqb.yaml; changed:
+# moe_quantile_bias_iterations 3.
 tokenizer_type: NullTokenizer
 vocab_size: 50277             # GPT-NeoX tokenizer vocab size; data is already tokenized.
 padded_vocab_size: 50304
@@ -26,20 +27,12 @@ moe_router_dtype: fp32
 moe_use_global_lb: true
 moe_router_score_function: softmax
 moe_learnable_bias_type: none
-moe_router_load_balancing_type: quantile_correction_ste
-moe_aux_loss_coeff: 0.1
-moe_router_enable_expert_bias: false
-moe_router_bias_update_type: sign
-moe_router_bias_update_rate: 0.001
-moe_router_bias_derivative_rate: 0.0
-moe_router_expert_bias_post_softmax: false
+moe_router_load_balancing_type: quantile_balancing
 moe_quantile_estimator: exact
-moe_load_balance_ste_detach_threshold: false
-moe_load_balance_ste_mass_normalized: true
-moe_load_balance_ste_post_activation: true
-quantile_correction_exact_margin: true
-load_balance_ste_width: 0.0
+moe_quantile_bias_iterations: 3
+moe_aux_loss_coeff: 0.0
 load_balance_ste_type: rect
+load_balance_ste_width: 0.0
 moe_ste_rect_poistion: topk
 moe_balance_update_rate: 0.0
 moe_balance_update_start_iter: 300
@@ -63,7 +56,7 @@ micro_batch_size: 64          # 64 sequences/GPU; one microbatch per optimizer s
 global_batch_size: 512
 train_iters: 6000
 bf16: true
-seed: 1002
+seed: 1000
 deterministic_mode: true     # kept for now (user, 2026-12-21); it rules out fused attention and fused cross-entropy
 attention_backend: unfused
 cross_entropy_loss_fusion: false

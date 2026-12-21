@@ -1,4 +1,4 @@
-# Seed 1001 of clusterbot/configs/2048_experts_every1_qc_attached.yaml (user, 2026-12-21: 3 seeds of the every1 baselines).
+# Seed 1001 of clusterbot/configs/2048_experts_every1_qc_full_post.yaml (user, 2026-12-21: 3 seeds of the every1 baselines; QC always full post).
 # Copy of it; changed: seed 1000 -> 1001 (initialization and data order).
 tokenizer_type: NullTokenizer
 vocab_size: 50277             # GPT-NeoX tokenizer vocab size; data is already tokenized.
@@ -34,9 +34,10 @@ moe_router_bias_update_rate: 0.001
 moe_router_bias_derivative_rate: 0.0
 moe_router_expert_bias_post_softmax: false
 moe_quantile_estimator: exact
-moe_load_balance_ste_detach_threshold: false
+moe_load_balance_ste_detach_threshold: true
 moe_load_balance_ste_mass_normalized: true
 moe_load_balance_ste_post_activation: true
+quantile_correction_post_margin: true
 quantile_correction_exact_margin: true
 load_balance_ste_width: 0.0
 load_balance_ste_type: rect
