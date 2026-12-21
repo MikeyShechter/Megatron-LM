@@ -39,8 +39,8 @@ All data is local parquet queried with DuckDB, so each query takes about a secon
 
 Selection flags work with `runs` and `curve` and are ANDed: `--sweep RE`, `--tag RE`, `--name RE`, `--runs id,id`,
 `--since YYYY-MM-DD`, `--where "SQL on runs columns"`. `curve` prints one column per run when there are 8
-runs or fewer, otherwise one row per run. `--plot out.png` needs matplotlib, which neither runsdb Python (Jupiter, Technion) has
-have. Ask the user before installing it.
+runs or fewer, otherwise one row per run. `--plot out.png` needs matplotlib, which neither
+runsdb Python (Jupiter, Technion) has. Ask the user before installing it.
 
 ## Data model (SQL table names)
 
