@@ -279,3 +279,7 @@ Repo files for ClusterBot all live in `clusterbot/` (keep it that way):
 - Configs follow the run-experiments skill: copy a clean base config, change only the experiment's keys, commit the
   copy. Never edit a committed config to run it.
 - Ask the user before cancelling a job you did not start, and before resubmitting a failed job more than once.
+- Test and smoke runs (env checks, upload checks, short pipeline tests): write what they showed in this skill, then
+  delete their outputs and checkpoints (HF bucket, local copies). Never upload them to wandb or runsdb (user,
+  2026-12-21). Real runs: wandb project `megatron-moe-clusterbot` and its own runsdb mirror, never `megatron-moe`
+  (skill download-checkpoints-and-clean-hf).

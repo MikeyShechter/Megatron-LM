@@ -10,6 +10,8 @@ All data is local parquet queried with DuckDB, so each query takes about a secon
   that dir (the Technion login node; mirror built there from wandb on 2026-12-21). `$RUNSDB_ROOT` overrides both.
 - Code: `tools/runsdb/`. Call the scripts directly: each starts with `tools/runsdb/python.sh`, which picks Jupiter's
   megatron-submit env or, on the Technion login node, `~/miniforge3/envs/megatron`. `q.py status` prints the data dir.
+- `megatron-moe` holds the Jupiter runs only. ClusterBot runs (NVIDIA clusters) go to the wandb project
+  `megatron-moe-clusterbot` and a mirror of their own: never mix or compare the two (user, 2026-12-21).
 - Each machine has its own mirror, refreshed with `sync.py` from wandb. On the Technion login node there are no
   checkpoint dirs, so `local_exists` is false there, and monitor-runs and sync-runs (Jupiter's SLURM and run dirs)
   do not apply.

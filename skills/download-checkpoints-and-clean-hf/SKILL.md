@@ -53,5 +53,19 @@ $P clusterbot/hf_runs.py clean <run> [<run>]      # or --all; deletes from the b
    go-ahead for the runs that downloaded completely. If they only asked to download, ask before cleaning.
 4. Report: runs downloaded (local path), runs deleted, bucket size before and after.
 
+## After downloading: wandb and runsdb (user, 2026-12-21)
+
+- Real runs: upload the offline wandb runs in `<run>/train/wandb/` with `wandb sync`
+  (`~/miniforge3/envs/megatron/bin/wandb`, logged in) to the wandb project `megatron-moe-clusterbot`, never to
+  `megatron-moe`. ClusterBot runs (NVIDIA clusters, other container and data pipeline) are not comparable with the
+  Jupiter runs in `megatron-moe`. The ClusterBot configs already set `wandb_project: megatron-moe-clusterbot`; pass
+  `--entity mikeyshechter --project megatron-moe-clusterbot` anyway. Then mirror that project in its own runsdb,
+  never in the `megatron-moe` mirror (Claude's choice between a separate mirror and a source column, 2026-12-21).
+  The runsdb tools mirror one fixed project (`PROJECT` in `tools/runsdb/common.py`), so the first real run needs
+  that made selectable.
+- Test and smoke runs (env checks, upload checks, short pipeline tests): never to wandb or runsdb. Write what they
+  showed in the clusterbot skill, then delete them, checkpoints included: the bucket folder (`clean`) and the local
+  copy.
+
 Never delete a run that is still being uploaded (a job that just finished may take a few minutes): when a run's
 ClusterBot request has not reported COMPLETED yet, leave it.
