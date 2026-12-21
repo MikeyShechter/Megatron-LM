@@ -56,8 +56,10 @@ Known bugs in past runs (do not use their results):
 ## Paper
 
 - The paper ("Direct Load Balancing", NeurIPS 2026 template) is an Overleaf
-  project synced through git, cloned at
-  `/e/data1/mmlaion/shechter1/repos/69e605251838c6ba1aa83140`.
+  project synced through git (`https://git@git.overleaf.com/69e605251838c6ba1aa83140`), cloned at
+  `/e/data1/mmlaion/shechter1/repos/69e605251838c6ba1aa83140` on Jupiter and at `~/repos/lb-paper` on the
+  Technion login node. Overleaf's git asks for the user's Overleaf git token: the user clones, pulls and
+  pushes with it; never ask for the token.
 - Entry point: `main.tex`. Sections are in `sections/`, tables in `tables/`,
   macros in `macros.tex`, bibliography in `bib.bib`. `neurips_2026.tex` is the
   NeurIPS template sample and is not included by `main.tex`.
