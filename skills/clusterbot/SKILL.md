@@ -222,6 +222,14 @@ ID seed 1001, request 9d4947a094c4 (commit badf5b9d9, Slurm 10409269, one alloca
 request d7dadb74c5a9 (commit badf5b9d9, Slurm 10409315, one allocation, exit 0), wandb vh5b7xoh: val 3.2387
 (pre-decay 3.3829), MaxVio last 5 1.51 (dispatch 3.79, worst layer at 6000 4.10), 439 ms/it. ID seeds 1000-1002
 (wnsav0bl 3.2376) span 3.2306-3.2387: like DeepSeek (0.0118) and QB EQB (0.0078), a seed spread of ~0.008.
+QC full post seed 1001, request 6490279a1be9 (commit badf5b9d9, Slurm 10410993, one allocation, exit 0), wandb
+gcywgo0s: val 3.2338 (pre-decay 3.3829), MaxVio last 5 0.79 (dispatch 2.23, worst layer at 6000 0.95), 503 ms/it.
+QC full post seed 1002, request 44ff384d1f21 (commit 8aa07cf0d, Slurm 10411351, one allocation, exit 0), wandb
+1p95ztt4: val 3.2358 (pre-decay 3.3825), MaxVio last 5 0.78 (dispatch 2.26, worst layer at 6000 1.58), 506 ms/it.
+QC full post seeds 1000-1002 (r6xctfa6 3.2389) span 3.2338-3.2389. Seed 1001 is the lowest seed of every method
+so far (aux, DeepSeek, QB EQB, ID, QC full post): the seed effect is shared, so compare methods seed by seed.
+Means over seeds 1000-1002: aux 3.2466, QB EQB 3.2356, ID 3.2356, QC full post 3.2362 (DeepSeek seed 1002 not
+run yet); MaxVio last 5 means: aux 1.58, QB EQB 1.19, ID 1.42, QC full post 0.78.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
