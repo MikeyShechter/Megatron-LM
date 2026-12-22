@@ -185,7 +185,7 @@ EMA QB 0.9: request 44afa780026b (commit 0ee2bb724, Slurm 10393491, one allocati
 3.2361 (pre-decay 3.3771), MaxVio last 5 1.47 (dispatch 3.59, worst layer at 6000 3.18), 659 ms/it: the lowest val
 loss of the GB200 every1 set so far, 0.0003 better than the 3-step reference and 0.0025 better than EMA 0.6, but
 the least balanced of the QB runs (reference 1.18). All within a seed's spread.
-EMA QB 0.8: request 69be0ef47d4d (rerun of 5a7953a33a7f, see "Extra Python packages"; commit 5761eb0a0, Slurm
+EMA QB 0.8: request 69be0ef47d4d (rerun of 5a7953a33a7f, see "Extra Python packages"; commit c65d07789, Slurm
 10398566 then 10403150: two allocations, exit 0), wandb yhz7rcmn (both attempts): val 3.2365 (pre-decay 3.3749),
 MaxVio last 5 1.28 (dispatch 3.45, worst layer at 6000 1.75), 662 ms/it. EMA 0.6/0.8/0.9 end at 3.2386/3.2365/3.2361
 against the 3-step reference's 3.2364: the EMA neither helps nor hurts here, all within a seed's spread.
