@@ -174,6 +174,11 @@ MaxVio last 5 1.13 (dispatch 3.36, worst layer at 6000 1.61), 1129 ms/it; refit 
 extra batch, as x2), the refit batches' MaxVio 1.37 before and 0.29 after, the step's own batch 0.66 under the new
 bias; max 90.4 GiB allocated. x1/x2/x3 end at 3.2377/3.2365/3.2368 against the 3-step reference's 3.2364: more
 refit batches don't lower the val loss here, all within a seed's spread.
+EMA QB 0.6 (3 dual steps, then `qb_beta = 0.6 * qb_beta + 0.4 * the fitted bias`, `moe_router_quantile_balancing_ema
+0.6`): request 9c003eb32ce1 (commit 0ee2bb724, Slurm 10392422, one allocation, exit 0), wandb u4dlouen: val 3.2386
+(pre-decay 3.3818), MaxVio last 5 1.18 (dispatch 3.37, worst layer at 6000 2.01), 660 ms/it: as balanced and as
+fast as the 3-step reference (3tdyfhw7 3.2364, 1.18, 659 ms/it), 0.0022 behind it, within a seed's spread; equal to
+1 dual step (yfytf8yy 3.2389).
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
