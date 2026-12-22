@@ -217,6 +217,11 @@ wandb aa3cji5u (both attempts): val 3.2311 (pre-decay 3.3767), MaxVio last 5 1.1
 6000 1.65), 495 ms/it; QB EQB seeds 1000-1002 span 3.2311-3.2389. Its first allocation ended at 2250 from the same
 SIGBUS as EMA 0.8 (rank 7 in wandb's `add_file` hash of the tracker file, right after the save at 2250); the second
 resumed from 2250.
+ID seed 1001, request 9d4947a094c4 (commit badf5b9d9, Slurm 10409269, one allocation, exit 0), wandb omxbrg58: val
+3.2306 (pre-decay 3.3773), MaxVio last 5 1.17 (dispatch 3.50, worst layer at 6000 2.20), 439 ms/it. ID seed 1002,
+request d7dadb74c5a9 (commit badf5b9d9, Slurm 10409315, one allocation, exit 0), wandb vh5b7xoh: val 3.2387
+(pre-decay 3.3829), MaxVio last 5 1.51 (dispatch 3.79, worst layer at 6000 4.10), 439 ms/it. ID seeds 1000-1002
+(wnsav0bl 3.2376) span 3.2306-3.2387: like DeepSeek (0.0118) and QB EQB (0.0078), a seed spread of ~0.008.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
