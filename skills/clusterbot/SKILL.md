@@ -443,7 +443,9 @@ Container and files
   ImportError for Muon ~1.5 min in. Transient: jobs that started 30 min before and 1 min after installed it. The
   rerun is 69be0ef47d4d (passed the install). Again at 13:15 Israel time (DeepSeek seed 1002, request 2cbd09630905,
   nodes nvl72160-T[15-16], same messages plus "fatal: expected flush after ref listing"), while other requests
-  installed it that day: 2 of ~12 GB200 requests on 2026-12-22. Each one is resubmitted once (failure rule).
+  installed it that day. Its rerun 10233d10e5e7 failed the same way at 14:24 (nodes nvl72159-T[10,15]): 3 of ~16
+  GB200 requests on 2026-12-22. Each failed request is resubmitted once (failure rule); DeepSeek seed 1002 waits for
+  the user.
 - Files stay on the cluster under `<fast-root>/.clusterbot/<request-id>/` (repo in `source/`, stdout in
   `interactive-N.out`), no expiry or size cap from ClusterBot. That fast root is the operator's (the advisor's)
   account storage on the cluster, not ours. Asked on 2026-12-21, ClusterBot could not say whether finished
