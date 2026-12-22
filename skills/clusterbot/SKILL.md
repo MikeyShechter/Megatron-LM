@@ -131,6 +131,9 @@ QC full post, diff from biased (`quantile_correction_diff_from_biased`; the deta
 1bc39316874f (Slurm 10363863, one allocation, exit 0), wandb owuofa0a: val 3.2376 (pre-decay 3.3753, the lowest of
 the GB200 every1 set), MaxVio last 5 0.87 (dispatch 2.30, worst layer at 6000 0.96), 557 ms/it: ties ID (3.2376)
 and is 0.0013 better than plain full post, within a seed's spread.
+QC full post with 3 rounds of δb (`moe_quantile_bias_iterations 3`, detached): request b1b449400278 (Slurm 10365577,
+one allocation, exit 0), wandb iggid784: val 3.2387 (pre-decay 3.3841), MaxVio last 5 0.91 (dispatch 2.32, worst
+layer at 6000 1.25), 677 ms/it (+174 ms over 1 round): same val loss as 1 round (3.2389), slightly less balanced.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
