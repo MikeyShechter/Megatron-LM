@@ -124,6 +124,9 @@ QC full post with the window over all biases (`quantile_correction_window_all_bi
 c1704cd3e1de (Slurm 10363790, one allocation, exit 0), wandb 82r8o1ua: val 3.2385 (pre-decay 3.3804), MaxVio last
 5 0.95 (dispatch 2.27, worst layer at 6000 1.26), 545 ms/it (+42 ms over r6xctfa6): equal to plain full post
 (3.2389, 0.78) within a seed's spread.
+The same window, attached: request bfb7863d7f64 (Slurm 10363806, one allocation, exit 0), wandb vr7fg20u: val 3.2421
+(pre-decay 3.3806), MaxVio last 5 0.94 (dispatch 2.27), 581 ms/it. It balances where plain attached full post
+didn't: layer 0 at 3-5 until 4200, then 1.5 at 5400 and 1.09 at 6000 (cf6nvfn6: 27-31, then ~200).
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
