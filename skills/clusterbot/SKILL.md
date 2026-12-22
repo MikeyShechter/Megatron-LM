@@ -161,6 +161,12 @@ one allocation, exit 0), wandb ph61h4bc: val 3.2365 (pre-decay 3.3777), MaxVio l
 layer at 6000 1.80), 923 ms/it; refit 0.452 s per step (+0.21 s for the extra batch), the refit batches' MaxVio 1.45
 before and 0.31 after the refit, the step's own batch 0.55 under the new bias; max 90.8 GiB allocated. Ties the
 3-step reference (3.2364) at 1.4x its time per step; 0.0012 better than x1, within a seed's spread.
+The same with x3 batches (`moe_qb_refit_extra_batches 2`): request ba8e347f9fb3 (commit 5b50fc837, Slurm 10381375,
+one allocation of ~2 h, exit 0), wandb xvdpqx6f: val 3.2368 (pre-decay 3.3750, the lowest of the GB200 every1 set),
+MaxVio last 5 1.13 (dispatch 3.36, worst layer at 6000 1.61), 1129 ms/it; refit 0.658 s per step (+0.21 s per
+extra batch, as x2), the refit batches' MaxVio 1.37 before and 0.29 after, the step's own batch 0.66 under the new
+bias; max 90.4 GiB allocated. x1/x2/x3 end at 3.2377/3.2365/3.2368 against the 3-step reference's 3.2364: more
+refit batches don't lower the val loss here, all within a seed's spread.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
