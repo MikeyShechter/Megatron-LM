@@ -111,7 +111,9 @@ save of 1200 as complete; node 1's torchrun stopped its other ranks, node 0's 4 
 and aborted. On B200 (one node) no rank reported SIGBUS: ranks 0 and 5 just never joined. SIGBUS usually means a
 fault on a memory-mapped page (shared memory or an mmap'd file). Attempt 2 resumed at 1201 and finished 6000 with
 exit 0, the run's result is valid (resume is exact). GB200 DeepSeek: val 3.2422, pre-decay 3.3836, MaxVio last 5
-1.67, 442 ms/it, wandb her995tv (both attempts in one run, see the download skill).
+1.67, 442 ms/it, wandb her995tv (both attempts in one run, see the download skill). Cause of the GB200 SIGBUS found on 2026-12-22 (the
+EMA 0.8 run hit it too): wandb hashing the checkpoint tracker file on rank 7 while rank 0 rewrites it, see "EMA QB
+0.8" below. The B200 hang at the first eval (before any save) is not explained by it.
 
 QC full post attached (user, 2026-12-21: QC is always full post, attached too; group a of the joint-gradient runs):
 `clusterbot/configs/2048_experts_every1_qc_full_post_attached.yaml`, request 3e158656a28f (commit 0f7737d3c, Slurm
@@ -183,6 +185,23 @@ EMA QB 0.9: request 44afa780026b (commit 0ee2bb724, Slurm 10393491, one allocati
 3.2361 (pre-decay 3.3771), MaxVio last 5 1.47 (dispatch 3.59, worst layer at 6000 3.18), 659 ms/it: the lowest val
 loss of the GB200 every1 set so far, 0.0003 better than the 3-step reference and 0.0025 better than EMA 0.6, but
 the least balanced of the QB runs (reference 1.18). All within a seed's spread.
+EMA QB 0.8: request 69be0ef47d4d (rerun of 5a7953a33a7f, see "Extra Python packages"; commit 5761eb0a0, Slurm
+10398566 then 10403150: two allocations, exit 0), wandb yhz7rcmn (both attempts): val 3.2365 (pre-decay 3.3749),
+MaxVio last 5 1.28 (dispatch 3.45, worst layer at 6000 1.75), 662 ms/it. EMA 0.6/0.8/0.9 end at 3.2386/3.2365/3.2361
+against the 3-step reference's 3.2364: the EMA neither helps nor hurts here, all within a seed's spread.
+Its first allocation ended at 3300 because global rank 7 died of SIGBUS, as the GB200 DeepSeek run's did at 1200;
+the second resumed from 3300 (resume is exact, so the result is valid). The faulthandler stack (attempt1_node1.log)
+shows the cause: the main thread was in wandb's `hashutil._file_hasher` (md5 through `mmap`), called by
+`artifact.add_file(tracker_filename)` in `megatron/training/wandb_utils.py:on_save_checkpoint_success`, the wandb
+finalize callback that only the last rank (rank 7, which holds the wandb writer) runs when an async save completes.
+In the same finalize step rank 0 rewrites that file, `latest_checkpointed_iteration.txt`, with `open(..., 'w')`
+(`iter_finalize_fn` in `checkpointing.py`), and nothing orders the two. A truncate from another node while the file
+is mapped makes the mapped page invalid on Lustre, hence SIGBUS. Not fixed (user's call: Megatron code). It costs
+the 10-min NCCL timeout plus a new allocation when it hits: 2 of ~650 GB200 saves so far.
+
+Baseline seeds (group c, user 2026-12-21): aux seed 1001, request db2fbf2a3bef (commit c65d07789, Slurm 10398589,
+one allocation, exit 0), wandb 2k7h88dk: val 3.2459 (pre-decay 3.3956), MaxVio last 5 1.67 (dispatch 3.20, worst
+layer at 6000 2.04), 444 ms/it (seed 1000 xnokza6e: 3.2462, 1.47).
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
