@@ -179,6 +179,10 @@ EMA QB 0.6 (3 dual steps, then `qb_beta = 0.6 * qb_beta + 0.4 * the fitted bias`
 (pre-decay 3.3818), MaxVio last 5 1.18 (dispatch 3.37, worst layer at 6000 2.01), 660 ms/it: as balanced and as
 fast as the 3-step reference (3tdyfhw7 3.2364, 1.18, 659 ms/it), 0.0022 behind it, within a seed's spread; equal to
 1 dual step (yfytf8yy 3.2389).
+EMA QB 0.9: request 44afa780026b (commit 0ee2bb724, Slurm 10393491, one allocation, exit 0), wandb l6bxzo5l: val
+3.2361 (pre-decay 3.3771), MaxVio last 5 1.47 (dispatch 3.59, worst layer at 6000 3.18), 659 ms/it: the lowest val
+loss of the GB200 every1 set so far, 0.0003 better than the 3-step reference and 0.0025 better than EMA 0.6, but
+the least balanced of the QB runs (reference 1.18). All within a seed's spread.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
