@@ -134,6 +134,9 @@ and is 0.0013 better than plain full post, within a seed's spread.
 QC full post with 3 rounds of δb (`moe_quantile_bias_iterations 3`, detached): request b1b449400278 (Slurm 10365577,
 one allocation, exit 0), wandb iggid784: val 3.2387 (pre-decay 3.3841), MaxVio last 5 0.91 (dispatch 2.32, worst
 layer at 6000 1.25), 677 ms/it (+174 ms over 1 round): same val loss as 1 round (3.2389), slightly less balanced.
+The same, attached: request 34ba5c8338c4 (Slurm 10366576, one allocation, exit 0), wandb 7llpm3wn: val 3.2395
+(pre-decay 3.3813), MaxVio last 5 4.17 (dispatch 5.32), 713 ms/it. Layer 0 still unbalanced (24-22 to 2400, 38-40
+from 4200 to the end) but no blow-up in the decay (attached 1 round: 181 at 6000).
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
