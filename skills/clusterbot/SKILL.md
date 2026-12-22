@@ -141,6 +141,21 @@ Window over all biases with 3 rounds (detached): request a4fa582c98b6 (Slurm 103
 bbidz7ah: val 3.2373 (pre-decay 3.3774), MaxVio last 5 0.75 (dispatch 2.25, worst layer at 6000 0.95), 717 ms/it:
 the lowest val loss of the GB200 every1 set so far (ID 3.2376, diff from biased 3.2376, plain full post 3.2389), all
 within a seed's spread.
+Diff from biased with 3 rounds: request 6aac8a63e9ba (Slurm 10372448, one allocation, exit 0), wandb l7znrsy3: val
+3.2417 (pre-decay 3.3839), MaxVio last 5 1.08 (dispatch 2.36, worst layer at 6000 1.26), 722 ms/it (+165 ms over 1
+round): 0.0041 worse than 1 round (owuofa0a 3.2376, 0.87), within a seed's spread; the only joint-gradient variant
+where 3 rounds did not tie or help.
+
+QB with 3 dual steps and no refit (group b's reference, user 2026-12-21): request 0acbf0e8b271 (commit 48cde1bb4,
+Slurm 10373448, one allocation, exit 0; ~2 h in the queue), wandb 3tdyfhw7: val 3.2364 (pre-decay 3.3786), MaxVio
+last 5 1.18 (dispatch 3.49, worst layer at 6000 2.18), 659 ms/it: 0.0025 better than 1 dual step (yfytf8yy 3.2389,
+1.29, 494 ms/it) and the lowest val loss of the GB200 every1 set so far, within a seed's spread.
+QB layer-by-layer refit on the step's own batch (`moe_qb_layerwise_refit`, 3 dual steps): request 12251937b7a1
+(commit 5b50fc837, Slurm 10381324, one allocation, exit 0), wandb pw9wamlo: val 3.2377 (pre-decay 3.3784), MaxVio
+last 5 1.07 (dispatch 3.47, worst layer at 6000 1.90), 711 ms/it; refit 0.245 s per step (median), the refit
+batch's MaxVio 1.71 before and 0.35 after the refit, max 90.5 GiB allocated. 0.0013 behind the 3-step reference,
+slightly better balanced. Its 40 evals ran normally, so the eval with the refit flags on (not covered by the code
+check below) works.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
