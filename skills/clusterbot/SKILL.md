@@ -208,6 +208,9 @@ layer at 6000 2.04), 444 ms/it (seed 1000 xnokza6e: 3.2462, 1.47). aux seed 1002
 3.2304 (pre-decay 3.3814), MaxVio last 5 1.57 (dispatch 4.04, worst layer at 6000 2.90), 442 ms/it: 0.0118 below
 seed 1000 (her995tv 3.2422; configs differ only in the seed), the lowest val loss of the GB200 every1 set, and a
 seed spread twice the ~0.005 assumed so far.
+QB EQB seed 1002, request c00529959efb (commit 448a52180, Slurm 10406337, one allocation, exit 0), wandb shq4ae5b:
+val 3.2367 (pre-decay 3.3811), MaxVio last 5 1.17 (dispatch 3.52, worst layer at 6000 2.06), 496 ms/it (seed 1000
+yfytf8yy: 3.2389, 1.29).
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
