@@ -156,6 +156,11 @@ last 5 1.07 (dispatch 3.47, worst layer at 6000 1.90), 711 ms/it; refit 0.245 s 
 batch's MaxVio 1.71 before and 0.35 after the refit, max 90.5 GiB allocated. 0.0013 behind the 3-step reference,
 slightly better balanced. Its 40 evals ran normally, so the eval with the refit flags on (not covered by the code
 check below) works.
+The same with x2 batches (`moe_qb_refit_extra_batches 1`): request 6a50f47e83e6 (commit 5b50fc837, Slurm 10381330,
+one allocation, exit 0), wandb ph61h4bc: val 3.2365 (pre-decay 3.3777), MaxVio last 5 1.12 (dispatch 3.46, worst
+layer at 6000 1.80), 923 ms/it; refit 0.452 s per step (+0.21 s for the extra batch), the refit batches' MaxVio 1.45
+before and 0.31 after the refit, the step's own batch 0.55 under the new bias; max 90.8 GiB allocated. Ties the
+3-step reference (3.2364) at 1.4x its time per step; 0.0012 better than x1, within a seed's spread.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
