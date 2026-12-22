@@ -201,7 +201,13 @@ the 10-min NCCL timeout plus a new allocation when it hits: 2 of ~650 GB200 save
 
 Baseline seeds (group c, user 2026-12-21): aux seed 1001, request db2fbf2a3bef (commit c65d07789, Slurm 10398589,
 one allocation, exit 0), wandb 2k7h88dk: val 3.2459 (pre-decay 3.3956), MaxVio last 5 1.67 (dispatch 3.20, worst
-layer at 6000 2.04), 444 ms/it (seed 1000 xnokza6e: 3.2462, 1.47).
+layer at 6000 2.04), 444 ms/it (seed 1000 xnokza6e: 3.2462, 1.47). aux seed 1002, request f5e68c883c08 (commit
+5761eb0a0, Slurm 10400485, one allocation, exit 0), wandb 4zjirjd0: val 3.2479 (pre-decay 3.3920), MaxVio last 5
+1.61 (dispatch 3.26, worst layer at 6000 1.93), 441 ms/it; aux seeds 1000-1002 span 3.2459-3.2479. DeepSeek seed
+1001, request 473eeeedeffd (commit 2640e1040, Slurm 10402634, one allocation, no SIGBUS, exit 0), wandb ujbqa4jm: val
+3.2304 (pre-decay 3.3814), MaxVio last 5 1.57 (dispatch 4.04, worst layer at 6000 2.90), 442 ms/it: 0.0118 below
+seed 1000 (her995tv 3.2422; configs differ only in the seed), the lowest val loss of the GB200 every1 set, and a
+seed spread twice the ~0.005 assumed so far.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
