@@ -137,6 +137,10 @@ layer at 6000 1.25), 677 ms/it (+174 ms over 1 round): same val loss as 1 round 
 The same, attached: request 34ba5c8338c4 (Slurm 10366576, one allocation, exit 0), wandb 7llpm3wn: val 3.2395
 (pre-decay 3.3813), MaxVio last 5 4.17 (dispatch 5.32), 713 ms/it. Layer 0 still unbalanced (24-22 to 2400, 38-40
 from 4200 to the end) but no blow-up in the decay (attached 1 round: 181 at 6000).
+Window over all biases with 3 rounds (detached): request a4fa582c98b6 (Slurm 10370682, one allocation, exit 0), wandb
+bbidz7ah: val 3.2373 (pre-decay 3.3774), MaxVio last 5 0.75 (dispatch 2.25, worst layer at 6000 0.95), 717 ms/it:
+the lowest val loss of the GB200 every1 set so far (ID 3.2376, diff from biased 3.2376, plain full post 3.2389), all
+within a seed's spread.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
