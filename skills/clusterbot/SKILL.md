@@ -230,6 +230,11 @@ QC full post seeds 1000-1002 (r6xctfa6 3.2389) span 3.2338-3.2389. Seed 1001 is 
 so far (aux, DeepSeek, QB EQB, ID, QC full post): the seed effect is shared, so compare methods seed by seed.
 Means over seeds 1000-1002: aux 3.2466, QB EQB 3.2356, ID 3.2356, QC full post 3.2362 (DeepSeek seed 1002 not
 run yet); MaxVio last 5 means: aux 1.58, QB EQB 1.19, ID 1.42, QC full post 0.78.
+QC full post attached seed 1001, request 642232db3d84 (commit 0dd7c9254, Slurm 10413297, one allocation, exit 0),
+wandb bfeou1hh: val 3.2369 (pre-decay 3.3828), MaxVio last 5 10.7 (dispatch 12.0), 543 ms/it. Same failure as seed
+1000 (cf6nvfn6): layer 0 never balanced (MaxVio 25-28 from 1200 to 4200), then rose in the LR decay (43 at 5250,
+172 at 5700, 94 at 6000); the other 11 layers end at 0.49-1.25. 0.0031 behind detached full post with the same
+seed (gcywgo0s 3.2338; seed 1000: 0.0067 behind).
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
