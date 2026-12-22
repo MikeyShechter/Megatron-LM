@@ -235,6 +235,12 @@ wandb bfeou1hh: val 3.2369 (pre-decay 3.3828), MaxVio last 5 10.7 (dispatch 12.0
 1000 (cf6nvfn6): layer 0 never balanced (MaxVio 25-28 from 1200 to 4200), then rose in the LR decay (43 at 5250,
 172 at 5700, 94 at 6000); the other 11 layers end at 0.49-1.25. 0.0031 behind detached full post with the same
 seed (gcywgo0s 3.2338; seed 1000: 0.0067 behind).
+QC full post attached seed 1002, request a0caa9e0c52b (commit 842a4dbbe, Slurm 10414097, one allocation, exit 0),
+wandb tb68po78: val 3.2413 (pre-decay 3.3848), MaxVio last 5 31.7 (dispatch 33.2), 544 ms/it. Layer 0 at 27-31
+to 3600, then blew up before the LR decay (52 at 3750, 355 at 3900, 467 at 4200; decay starts at 4286) and stayed
+at 220-520 to the end; the other 11 layers end at <= 1.16. 0.0055 behind detached full post seed 1002 (1p95ztt4
+3.2358). Attached full post, seeds 1000-1002: 3.2456/3.2369/3.2413 (mean 3.2413), behind detached on every seed
+(mean 3.2362), and layer 0 unbalanced in all three.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
