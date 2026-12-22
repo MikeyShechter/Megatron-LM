@@ -197,7 +197,8 @@ finalize callback that only the last rank (rank 7, which holds the wandb writer)
 In the same finalize step rank 0 rewrites that file, `latest_checkpointed_iteration.txt`, with `open(..., 'w')`
 (`iter_finalize_fn` in `checkpointing.py`), and nothing orders the two. A truncate from another node while the file
 is mapped makes the mapped page invalid on Lustre, hence SIGBUS. Not fixed (user's call: Megatron code). It costs
-the 10-min NCCL timeout plus a new allocation when it hits: 2 of ~650 GB200 saves so far.
+the 10-min NCCL timeout plus a new allocation when it hits: 3 of ~1150 GB200 saves (28 runs) so far (DeepSeek at
+1200, EMA 0.8 at 3300, QB EQB seed 1001 at 2250).
 
 Baseline seeds (group c, user 2026-12-21): aux seed 1001, request db2fbf2a3bef (commit c65d07789, Slurm 10398589,
 one allocation, exit 0), wandb 2k7h88dk: val 3.2459 (pre-decay 3.3956), MaxVio last 5 1.67 (dispatch 3.20, worst
@@ -211,6 +212,11 @@ seed spread twice the ~0.005 assumed so far.
 QB EQB seed 1002, request c00529959efb (commit 448a52180, Slurm 10406337, one allocation, exit 0), wandb shq4ae5b:
 val 3.2367 (pre-decay 3.3811), MaxVio last 5 1.17 (dispatch 3.52, worst layer at 6000 2.06), 496 ms/it (seed 1000
 yfytf8yy: 3.2389, 1.29).
+QB EQB seed 1001, request 5e328576c536 (commit 448a52180, Slurm 10406330 then 10409176: two allocations, exit 0),
+wandb aa3cji5u (both attempts): val 3.2311 (pre-decay 3.3767), MaxVio last 5 1.12 (dispatch 3.35, worst layer at
+6000 1.65), 495 ms/it; QB EQB seeds 1000-1002 span 3.2311-3.2389. Its first allocation ended at 2250 from the same
+SIGBUS as EMA 0.8 (rank 7 in wandb's `add_file` hash of the tracker file, right after the save at 2250); the second
+resumed from 2250.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
