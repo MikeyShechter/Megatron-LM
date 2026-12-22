@@ -127,6 +127,10 @@ c1704cd3e1de (Slurm 10363790, one allocation, exit 0), wandb 82r8o1ua: val 3.238
 The same window, attached: request bfb7863d7f64 (Slurm 10363806, one allocation, exit 0), wandb vr7fg20u: val 3.2421
 (pre-decay 3.3806), MaxVio last 5 0.94 (dispatch 2.27), 581 ms/it. It balances where plain attached full post
 didn't: layer 0 at 3-5 until 4200, then 1.5 at 5400 and 1.09 at 6000 (cf6nvfn6: 27-31, then ~200).
+QC full post, diff from biased (`quantile_correction_diff_from_biased`; the detach flag has no effect there): request
+1bc39316874f (Slurm 10363863, one allocation, exit 0), wandb owuofa0a: val 3.2376 (pre-decay 3.3753, the lowest of
+the GB200 every1 set), MaxVio last 5 0.87 (dispatch 2.30, worst layer at 6000 0.96), 557 ms/it: ties ID (3.2376)
+and is 0.0013 better than plain full post, within a seed's spread.
 
 QB refit code check (user, 2026-12-21: the QB per-step refit code of commit 690cea313 was written on Jupiter and
 never ran on a GPU): `clusterbot/qb_refit_check.sh`, request 4d86e8eff515 (commit 0f7737d3c, 2 x 4 GB200, Slurm
