@@ -145,6 +145,13 @@ Diff from biased with 3 rounds: request 6aac8a63e9ba (Slurm 10372448, one alloca
 3.2417 (pre-decay 3.3839), MaxVio last 5 1.08 (dispatch 2.36, worst layer at 6000 1.26), 722 ms/it (+165 ms over 1
 round): 0.0041 worse than 1 round (owuofa0a 3.2376, 0.87), within a seed's spread; the only joint-gradient variant
 where 3 rounds did not tie or help.
+Window over all biases with 3 rounds, attached: request aee2b04e7f6a (commit 0ee2bb724, Slurm 10392398, one
+allocation, exit 0), wandb 7uqf0hwi: val 3.2386 (pre-decay 3.3821), MaxVio last 5 0.93 (dispatch 2.31, worst layer
+at 6000 0.99), 757 ms/it. Layer 0 balances (2.35 at 1200, 2.1-2.2 to 4200, 0.84 at 6000), unlike plain attached full
+post with 1 or 3 rounds; 0.0035 better than the window attached with 1 round (vr7fg20u 3.2421), 0.0013 behind the
+same window detached (bbidz7ah 3.2373). Group a (joint-gradient QC, 9 runs) complete: every variant ends within a
+seed's spread of plain full post (r6xctfa6 3.2389) except the two that leave layer 0 unbalanced (attached full post
+with 1 and 3 rounds).
 
 QB with 3 dual steps and no refit (group b's reference, user 2026-12-21): request 0acbf0e8b271 (commit 48cde1bb4,
 Slurm 10373448, one allocation, exit 0; ~2 h in the queue), wandb 3tdyfhw7: val 3.2364 (pre-decay 3.3786), MaxVio
@@ -393,6 +400,11 @@ Container and files
   pinned to uv.lock) into a user site under `/work/.cb/pyuser` (`PYTHONUSERBASE`), so the image's PyTorch/TE/NCCL
   stay. Takes under a minute. Done once per request (continuations reuse it); each new request gets a fresh
   `/work`.
+  It clones Muon's package from GitHub at a pinned commit (`git+https`), so a GitHub refusal stops a run before it
+  trains: on 2026-12-22 (GB200, request 5a7953a33a7f) the clone failed with "could not read Username" (GitHub
+  answered an anonymous clone with an auth prompt), env.sh printed "pip install FAILED", and every rank died with
+  ImportError for Muon ~1.5 min in. Transient: jobs that started 30 min before and 1 min after installed it. The
+  rerun is 69be0ef47d4d.
 - Files stay on the cluster under `<fast-root>/.clusterbot/<request-id>/` (repo in `source/`, stdout in
   `interactive-N.out`), no expiry or size cap from ClusterBot. That fast root is the operator's (the advisor's)
   account storage on the cluster, not ours. Asked on 2026-12-21, ClusterBot could not say whether finished
